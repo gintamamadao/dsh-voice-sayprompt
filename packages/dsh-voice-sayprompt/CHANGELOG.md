@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.5 — 2026-12-28
+
+- Refresh npm package metadata so the npmjs.com package page displays the packaged README. No functional changes.
+
 ## 0.2.4 — 2026-12-28
 
 - Rename the package and repository to `dsh-voice-sayprompt` with the brand name **SayPrompt** (provider display name and settings page title updated; internal provider id stays `voice-prompt-optimizer` so existing config keeps working), and move the plugin into its own standalone pnpm workspace repository.
