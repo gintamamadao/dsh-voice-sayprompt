@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "SayPrompt",
+    "description": "SayPrompt: after the built-in Voice input finishes transcribing, this rewrites the transcript into a clear, actionable prompt and returns it to the composer draft. The microphone, recording and recognizers stay official. After installation, Automatic routes through this plugin (shown as SayPrompt in the Recognition service list; check “Currently using” below), then delegates to the official DeepSeek or SenseVoice recognizer. The SayPrompt settings page edits style, model, timeout, glossary, and fidelity check; missing numbers or URLs fall back to the transcript. Note: whether recognition is local or cloud, optimization sends the transcript text to your configured model (the current default Agent model unless a route is set) and may consume model usage. On an error, timeout, or unusable answer the original transcript is kept. To stop: pick a specific official recognizer in Plugins → Voice input → Recognition service, or disable/uninstall this plugin."
+  }
+}

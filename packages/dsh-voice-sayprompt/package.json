@@ -1,0 +1,64 @@
+{
+  "name": "dsh-voice-sayprompt",
+  "version": "0.2.4",
+  "description": "Uses the official DSH speech recognizers, then turns each transcript into a clearer prompt with a model you already configured.",
+  "type": "module",
+  "license": "MIT",
+  "icon": "./icon.svg",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gintamamadao/dsh-voice-sayprompt.git",
+    "directory": "packages/dsh-voice-sayprompt"
+  },
+  "homepage": "https://github.com/gintamamadao/dsh-voice-sayprompt#readme",
+  "bugs": {
+    "url": "https://github.com/gintamamadao/dsh-voice-sayprompt/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "exports": {
+    ".": "./dist/index.js",
+    "./client": "./dist/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    "UPGRADE-CHECKLIST.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    }
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.4 || ^0.4.0-rc.1"
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "3.20.1"
+  },
+  "scripts": {
+    "build": "node ../../scripts/build-package.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "prepack": "node ../../scripts/build-package.mjs"
+  }
+}

@@ -1,0 +1,283 @@
+import { describe, expect, it, vi } from 'vitest'
+
+import { createPublishBridge } from '../src/publish.js'
+import type {
+  PublishBridge,
+  PublishState,
+  SessionInputLike,
+  SpeechTranscribeResult,
+} from '../src/publish.js'
+
+function makeScheduler() {
+  let id = 0
+  const tasks = new Map<number, () => void>()
+  return {
+    schedule(callback: () => void) {
+      id += 1
+      tasks.set(id, callback)
+      return id
+    },
+    cancel(handle: unknown) {
+      tasks.delete(handle as number)
+    },
+    runAll() {
+      for (const [key, callback] of [...tasks]) {
+        tasks.delete(key)
+        callback()
+      }
+    },
+    get pending() {
+      return tasks.size
+    },
+  }
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (error: unknown) => void
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej })
+  return { promise, resolve, reject }
+}
+
+function makeHarness(initialDraft = '你好') {
+  let draft = initialDraft
+  const calls: string[] = []
+  const input: SessionInputLike = {
+    state: { getSnapshot: () => ({ draft }) },
+    setDraft(text: string) {
+      calls.push(`setDraft:${text}`)
+      draft = text
+    },
+    submit() {
+      calls.push('submit')
+    },
+  }
+  const scopeToken = { session: 's1' }
+  const scope = vi.fn((sessionId: string) => (sessionId === 's1' ? scopeToken : undefined))
+  const forInput = vi.fn(() => input)
+  const scheduler = makeScheduler()
+  let current = 's1'
+  let nextResult: SpeechTranscribeResult = { ok: true, value: { text: '你好，世界' } }
+  let nextImpl: ((request: unknown, signal: AbortSignal) => Promise<SpeechTranscribeResult>) | undefined
+  const originalTranscribe = vi.fn(async (request: unknown, signal: AbortSignal) => {
+    // Let tests configure the next result right after starting the call.
+    await Promise.resolve()
+    return nextImpl ? await nextImpl(request, signal) : nextResult
+  })
+  const speech = { transcribe: originalTranscribe }
+  const bridge = createPublishBridge({
+    speech,
+    sessions: { scope },
+    conversation: { input: { for: forInput } },
+    currentSessionId: () => current || undefined,
+    schedule: scheduler.schedule,
+    cancelSchedule: scheduler.cancel,
+  })
+  return {
+    bridge,
+    speech,
+    input,
+    calls,
+    scope,
+    scopeToken,
+    forInput,
+    scheduler,
+    originalTranscribe,
+    setCurrent(value: string) { current = value },
+    setResult(result: SpeechTranscribeResult) { nextResult = result },
+    setImpl(impl: ((request: unknown, signal: AbortSignal) => Promise<SpeechTranscribeResult>) | undefined) { nextImpl = impl },
+    setDraft(value: string) { draft = value },
+  }
+}
+
+async function flushReady(h: ReturnType<typeof makeHarness>, text = '你好，世界'): Promise<void> {
+  const pending = h.speech.transcribe({ audioBase64: 'x' }, new AbortController().signal)
+  expect((h.bridge.controller.getSnapshot() as PublishState).phase).toBe('transcribing')
+  h.setResult({ ok: true, value: { text } })
+  await pending
+  h.scheduler.runAll()
+}
+
+describe('createPublishBridge', () => {
+  it('publishes transcribing immediately and ready after the official insertion turn', async () => {
+    const h = makeHarness()
+    const seen: PublishState[] = []
+    h.bridge.controller.subscribe(() => { seen.push(h.bridge.controller.getSnapshot()) })
+
+    const pending = h.speech.transcribe({ audioBase64: 'x' }, new AbortController().signal)
+    expect(h.bridge.controller.getSnapshot()).toMatchObject({
+      phase: 'transcribing', hidden: false, sessionId: 's1',
+    })
+    expect(h.scheduler.pending).toBe(0)
+
+    h.setResult({ ok: true, value: { text: '优化后的文本' } })
+    await pending
+    expect(h.bridge.controller.getSnapshot().phase).toBe('transcribing')
+    expect(h.scheduler.pending).toBe(1)
+
+    h.scheduler.runAll()
+    expect(h.bridge.controller.getSnapshot()).toEqual({
+      phase: 'ready', hidden: false, text: '优化后的文本', sessionId: 's1',
+    })
+    expect(seen.map((state) => state.phase)).toEqual(['transcribing', 'ready'])
+    expect(h.originalTranscribe).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns the original result unchanged to the official Voice input caller', async () => {
+    const h = makeHarness()
+    const result = { ok: true as const, value: { text: 'Résumé', extra: 'kept' } }
+    h.setImpl(async () => result)
+    const pending = h.speech.transcribe({}, new AbortController().signal)
+    await expect(pending).resolves.toBe(result)
+    expect(h.scheduler.pending).toBe(1)
+  })
+
+  it('closes idle on an empty/failed result and propagates thrown errors', async () => {
+    const h = makeHarness()
+    const empty = h.speech.transcribe({}, new AbortController().signal)
+    h.setResult({ ok: true, value: { text: '   ' } })
+    await empty
+    expect(h.bridge.controller.getSnapshot()).toMatchObject({ phase: 'idle', hidden: false })
+
+    const failed = h.speech.transcribe({}, new AbortController().signal)
+    h.setResult({ ok: false, error: { code: 'x' } })
+    await failed
+    expect(h.bridge.controller.getSnapshot()).toMatchObject({ phase: 'idle', hidden: false })
+
+    h.setImpl(async () => { throw new Error('bridge boom') })
+    await expect(h.speech.transcribe({}, new AbortController().signal)).rejects.toThrow('bridge boom')
+    expect(h.bridge.controller.getSnapshot()).toMatchObject({ phase: 'idle', hidden: false })
+  })
+
+  it('confirms by submitting the current draft without replacing it when it already contains the text', async () => {
+    const h = makeHarness('优化后的文本')
+    await flushReady(h, '优化后的文本')
+    h.bridge.controller.confirm()
+    expect(h.scope).toHaveBeenCalledWith('s1')
+    expect(h.forInput).toHaveBeenCalledWith(h.scopeToken)
+    expect(h.calls).toEqual(['submit'])
+    expect(h.bridge.controller.getSnapshot()).toMatchObject({ phase: 'idle', hidden: false })
+  })
+
+  it('repairs an empty or changed-away draft by setting the displayed text before submitting', async () => {
+    const h = makeHarness('')
+    await flushReady(h, '优化后的文本')
+    h.bridge.controller.confirm()
+    expect(h.calls).toEqual(['setDraft:优化后的文本', 'submit'])
+  })
+
+  it('sends the user-edited text instead of the original transcript', async () => {
+    const h = makeHarness('优化后的文本')
+    await flushReady(h, '优化后的文本')
+    h.bridge.controller.confirm('修改后的文本')
+    expect(h.calls).toEqual(['setDraft:修改后的文本', 'submit'])
+    expect(h.bridge.controller.getSnapshot()).toMatchObject({ phase: 'idle', hidden: false })
+  })
+
+  it('replaces only the transcript inside the draft, keeping surrounding text', async () => {
+    const h = makeHarness('前缀：优化后的文本（完）')
+    await flushReady(h, '优化后的文本')
+    h.bridge.controller.confirm('编辑后的文本')
+    expect(h.calls).toEqual(['setDraft:前缀：编辑后的文本（完）', 'submit'])
+  })
+
+  it('uses the edited text as the draft when the draft no longer contains the transcript', async () => {
+    const h = makeHarness('其他内容')
+    await flushReady(h, '优化后的文本')
+    h.bridge.controller.confirm('最终内容')
+    expect(h.calls).toEqual(['setDraft:最终内容', 'submit'])
+  })
+
+  it('refuses to send when the edited text is blank', async () => {
+    const h = makeHarness('优化后的文本')
+    await flushReady(h, '优化后的文本')
+    h.bridge.controller.confirm('   \n  ')
+    expect(h.calls).toEqual([])
+    expect(h.bridge.controller.getSnapshot()).toMatchObject({ phase: 'ready', hidden: false })
+  })
+
+  it('treats replacement-pattern characters in the edited text literally', async () => {
+    const h = makeHarness('前原$&文后')
+    await flushReady(h, '原$&文')
+    h.bridge.controller.confirm('新$$$&内容')
+    expect(h.calls).toEqual(['setDraft:前新$$$&内容后', 'submit'])
+  })
+
+  it('rejects confirmation with a localized error code after a session switch or missing scope', async () => {
+    const h = makeHarness('优化后的文本')
+    await flushReady(h, '优化后的文本')
+    h.setCurrent('s2')
+    h.bridge.controller.confirm()
+    expect(h.bridge.controller.getSnapshot()).toMatchObject({ phase: 'ready', error: 'session-changed' })
+    expect(h.calls).toEqual([])
+
+    h.setCurrent('s1')
+    h.scope.mockReturnValueOnce(undefined)
+    h.bridge.controller.confirm()
+    expect(h.bridge.controller.getSnapshot()).toMatchObject({ phase: 'ready', error: 'no-session' })
+    expect(h.calls).toEqual([])
+
+    h.setCurrent('')
+    h.bridge.controller.confirm()
+    expect(h.bridge.controller.getSnapshot()).toMatchObject({ phase: 'ready', error: 'no-session' })
+  })
+
+  it('reports send-failed if the official input facade throws', async () => {
+    const h = makeHarness('优化后的文本')
+    await flushReady(h, '优化后的文本')
+    h.forInput.mockImplementationOnce(() => { throw new Error('facade gone') })
+    h.bridge.controller.confirm()
+    expect(h.bridge.controller.getSnapshot()).toMatchObject({ phase: 'ready', error: 'send-failed' })
+  })
+
+  it('keeps the dialog hidden when dismissed while transcription is still running', async () => {
+    const h = makeHarness()
+    const pending = h.speech.transcribe({}, new AbortController().signal)
+    h.bridge.controller.dismiss()
+    expect(h.bridge.controller.getSnapshot()).toMatchObject({ phase: 'transcribing', hidden: true })
+    h.setResult({ ok: true, value: { text: '完成' } })
+    await pending
+    h.scheduler.runAll()
+    expect(h.bridge.controller.getSnapshot()).toMatchObject({ phase: 'ready', hidden: true, text: '完成' })
+  })
+
+  it('dismissing a ready dialog leaves the draft untouched', async () => {
+    const h = makeHarness('完成')
+    await flushReady(h, '完成')
+    h.bridge.controller.dismiss()
+    expect(h.bridge.controller.getSnapshot()).toMatchObject({ phase: 'ready', hidden: true, text: '完成' })
+    expect(h.calls).toEqual([])
+  })
+
+  it('ignores an older transcription when a newer one starts', async () => {
+    const h = makeHarness()
+    const first = deferred<SpeechTranscribeResult>()
+    h.setImpl(() => first.promise)
+    const firstCall = h.speech.transcribe({ request: 1 }, new AbortController().signal)
+    h.setImpl(async () => ({ ok: true, value: { text: '第二次' } }))
+    const secondCall = h.speech.transcribe({ request: 2 }, new AbortController().signal)
+    expect(h.scheduler.pending).toBe(0)
+    first.resolve({ ok: true, value: { text: '第一次' } })
+    await firstCall
+    expect(h.scheduler.pending).toBe(1)
+    await secondCall
+    h.scheduler.runAll()
+    expect(h.bridge.controller.getSnapshot()).toMatchObject({ phase: 'ready', text: '第二次' })
+  })
+
+  it('restores the original method on dispose and ignores late settlement', async () => {
+    const h = makeHarness()
+    const original = h.speech.transcribe
+    expect(original).not.toBe(h.originalTranscribe)
+    const pending = h.speech.transcribe({}, new AbortController().signal)
+    h.bridge.dispose()
+    expect(h.speech.transcribe).toBe(h.originalTranscribe)
+    expect(h.scheduler.pending).toBe(0)
+    h.setResult({ ok: true, value: { text: '迟到' } })
+    await pending
+    expect(h.bridge.controller.getSnapshot()).toMatchObject({ phase: 'transcribing' })
+    // The restored original method is used for subsequent calls.
+    await h.speech.transcribe({}, new AbortController().signal)
+    expect(h.originalTranscribe).toHaveBeenCalledTimes(2)
+  })
+})

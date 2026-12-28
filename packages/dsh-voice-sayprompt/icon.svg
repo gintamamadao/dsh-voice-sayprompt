@@ -1,0 +1,17 @@
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="vpo-mic" x1="12" y1="5" x2="25" y2="29" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#8B9BF4" />
+      <stop offset="1" stop-color="#4E63D8" />
+    </linearGradient>
+    <linearGradient id="vpo-spark" x1="25" y1="4.5" x2="31" y2="12" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFD166" />
+      <stop offset="1" stop-color="#F29B42" />
+    </linearGradient>
+  </defs>
+  <rect x="13" y="4.5" width="9" height="15.5" rx="4.5" fill="url(#vpo-mic)" />
+  <path d="M9.75 17.5C9.75 21.7 12.6 24.7 18 24.7C23.4 24.7 26.25 21.7 26.25 17.5" stroke="url(#vpo-mic)" stroke-width="2.2" stroke-linecap="round" />
+  <path d="M18 24.7V29.8" stroke="#5266D8" stroke-width="2.2" stroke-linecap="round" />
+  <path d="M13.5 30H22.5" stroke="#5266D8" stroke-width="2.2" stroke-linecap="round" />
+  <path d="M27.9 4.6C28.35 6.7 29.25 7.65 31.35 8.1C29.25 8.55 28.35 9.5 27.9 11.6C27.45 9.5 26.55 8.55 24.45 8.1C26.55 7.65 27.45 6.7 27.9 4.6Z" fill="url(#vpo-spark)" />
+</svg>

@@ -1,0 +1,13 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "strict": false,
+    "noImplicitAny": false,
+    "strictNullChecks": true
+  },
+  "include": [
+    "test/**/*.ts",
+    "vitest.config.ts"
+  ]
+}

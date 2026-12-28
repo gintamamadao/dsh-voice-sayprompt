@@ -1,0 +1,183 @@
+/** Capture one LLM stream, validate its text, and degrade gracefully to the ASR result. */
+
+import { buildSystemPrompt, buildUserContent } from './prompts.js'
+import { missingProtectedTokens } from './fidelity.js'
+import { applyGlossary, glossaryHint } from './glossary.js'
+import type { VoiceConfig } from './config.js'
+
+const LOG_PREFIX = '[voice-prompt-optimizer]'
+
+export interface VoiceModelRoute {
+  provider: string
+  model: string
+  reasoningEffort?: string
+}
+
+export interface ModelStreamChunk {
+  type?: string
+  text?: unknown
+  block?: { type?: unknown; text?: unknown } | null
+  reason?: { kind?: unknown } | null
+  [key: string]: unknown
+}
+
+export interface PreparedModelCall {
+  config: Record<string, unknown>
+  stream(options: Record<string, unknown>): AsyncIterable<ModelStreamChunk>
+}
+
+export interface VoiceOptimizerContext {
+  get(name: string): unknown
+  llm: {
+    prepareCall(route: VoiceModelRoute, signal: AbortSignal): Promise<PreparedModelCall>
+  }
+}
+
+/**
+ * Pick the model route: explicit provider+model from config, otherwise the
+ * current default Agent model. No API key is read or stored by this plugin.
+ */
+export function resolveModelRoute(
+  ctx: Pick<VoiceOptimizerContext, 'get'>,
+  config: VoiceConfig,
+): VoiceModelRoute | undefined {
+  if (config.provider !== '' && config.model !== '') {
+    return withEffort({ provider: config.provider, model: config.model }, config)
+  }
+  try {
+    const service = ctx.get('agentDefaultModel')
+    if (service === null || typeof service !== 'object') return undefined
+    const currentSelection = (service as { currentSelection?: unknown }).currentSelection
+    if (typeof currentSelection !== 'function') return undefined
+    const selection = (currentSelection as () => unknown).call(service)
+    if (selection === null || typeof selection !== 'object') return undefined
+    const { provider, model } = selection as { provider?: unknown; model?: unknown }
+    if (typeof provider !== 'string' || typeof model !== 'string') return undefined
+    if (provider.trim() === '' || model.trim() === '') return undefined
+    return withEffort({ provider, model }, config)
+  } catch {
+    return undefined
+  }
+}
+
+function withEffort(route: VoiceModelRoute, config: VoiceConfig): VoiceModelRoute {
+  return config.reasoningEffort === '' ? route : { ...route, reasoningEffort: config.reasoningEffort }
+}
+
+/**
+ * Consume only text chunks. A terminal error, cancel, or truncated answer must
+ * never be mistaken for a polished prompt.
+ */
+export async function collectModelText(stream: AsyncIterable<ModelStreamChunk>): Promise<string> {
+  let text = ''
+  let sawTextDelta = false
+  for await (const chunk of stream) {
+    if (chunk?.type === 'text-delta') {
+      if (typeof chunk.text === 'string') {
+        text += chunk.text
+        sawTextDelta = true
+      }
+      continue
+    }
+    if (chunk?.type === 'block-end' && chunk.block?.type === 'text' && !sawTextDelta) {
+      text += typeof chunk.block.text === 'string' ? chunk.block.text : String(chunk.block.text ?? '')
+      continue
+    }
+    if (chunk?.type === 'finish') {
+      const kind = chunk.reason?.kind
+      if (kind === 'error' || kind === 'aborted') throw new Error('The model call did not finish successfully')
+      if (kind === 'max-tokens') throw new Error('The model answer was cut off at the token limit')
+    }
+  }
+  return text.trim()
+}
+
+/** Remove wrapping the model was told not to add, without touching the content itself. */
+export function cleanModelOutput(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  let text = value.replace(/\r\n?/g, '\n').trim()
+
+  const fenced = text.match(/^```[^\n]*\n([\s\S]*?)\n```\s*$/)
+  if (fenced !== null) text = fenced[1].trim()
+
+  text = text.replace(
+    /^(?:优化后的(?:提示词|文本|内容|结果)|优化结果|优化后|Polished(?: text)?|Optimized(?: prompt| text)?)\s*[:：]\s*/i,
+    '',
+  ).trim()
+
+  if (text.length >= 2) {
+    const first = text[0]
+    const last = text[text.length - 1]
+    if ((first === '"' && last === '"') || (first === "'" && last === "'")
+      || (first === '“' && last === '”') || (first === '「' && last === '」')) {
+      text = text.slice(1, -1).trim()
+    }
+  }
+  return text.trim()
+}
+
+/**
+ * Optimize one non-empty transcript. Returns the original text whenever the
+ * model is unavailable, times out, or produces an unusable answer. Caller
+ * cancellation is propagated so the official voice UI can end cleanly.
+ */
+export async function optimizeTranscript(
+  ctx: VoiceOptimizerContext,
+  config: VoiceConfig,
+  rawText: unknown,
+  signal: AbortSignal,
+): Promise<string> {
+  const raw = String(rawText)
+  if (!config.enabled) return raw
+  // Configured glossary replacements are deterministic and run before the model.
+  const source = applyGlossary(raw, config.glossary)
+  const trimmed = source.trim()
+  if (trimmed === '' || trimmed.length < config.minChars) return source
+
+  const route = resolveModelRoute(ctx, config)
+  if (route === undefined) {
+    console.warn(`${LOG_PREFIX} prompt optimization skipped: no model route is configured`)
+    return source
+  }
+
+  if (signal.aborted) throw signal.reason ?? new Error('Speech transcription aborted')
+
+  const timeout = new AbortController()
+  const timer = setTimeout(() => timeout.abort(new Error('Prompt optimization timed out')), config.timeoutMs)
+  const callSignal = AbortSignal.any([signal, timeout.signal])
+
+  try {
+    const prepared = await ctx.llm.prepareCall(route, callSignal)
+    const stream = prepared.stream({
+      ...prepared.config,
+      messages: [{ role: 'user', content: [{ type: 'text', text: buildUserContent(trimmed) }] }],
+      system: buildSystemPrompt(config.style, config.extraInstructions, glossaryHint(config.glossary)),
+      signal: callSignal,
+    })
+    const candidate = await collectModelText(stream)
+    const cleaned = applyGlossary(cleanModelOutput(candidate), config.glossary)
+    if (cleaned === '') {
+      console.warn(`${LOG_PREFIX} prompt optimization skipped: the model returned no usable text`)
+      return source
+    }
+    if (cleaned.length > config.maxOutputChars) {
+      console.warn(`${LOG_PREFIX} prompt optimization skipped: answer exceeded maxOutputChars`)
+      return source
+    }
+    if (config.fidelityCheck !== false) {
+      const missing = missingProtectedTokens(source, cleaned)
+      if (missing.length > 0) {
+        console.warn(`${LOG_PREFIX} prompt optimization skipped: ${missing.length} protected token(s) missing`)
+        return source
+      }
+    }
+    return cleaned
+  } catch (error) {
+    if (signal.aborted) throw signal.reason ?? error
+    const reason = timeout.signal.aborted ? 'timeout' : (error instanceof Error ? error.message : String(error))
+    console.warn(`${LOG_PREFIX} prompt optimization skipped: ${reason}`)
+    return source
+  } finally {
+    clearTimeout(timer)
+  }
+}

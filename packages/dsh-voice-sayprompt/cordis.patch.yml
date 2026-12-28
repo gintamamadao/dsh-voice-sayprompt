@@ -1,0 +1,43 @@
+# dsh-voice-sayprompt bundle patch
+#
+# Adds one speech provider that wraps the official recognizers. It does not
+# replace the official microphone button or speech UI.
+#
+# Put this wrapper first in the official speech service's autoOrder so that the
+# default "自动" voice-input choice uses it immediately after installation.
+# The wrapper itself delegates to the official order below it. Choose a specific
+# official recognizer (DeepSeek or SenseVoice) in Voice input settings, or
+# disable/remove this bundle, to turn the extra optimization pass off.
+- insert:
+    - id: voice-prompt-optimizer
+      name: dsh-voice-sayprompt
+      config:
+        enabled: true
+        # auto: follow the official speech-to-text autoOrder, skipping this wrapper;
+        # or name an official provider id, for example sensevoice-local or deepseek-asr.
+        baseProvider: auto
+        # prompt: rewrite into a clear, actionable prompt.
+        # polish: only clean up the transcript (fillers, punctuation, ASR mistakes).
+        style: prompt
+        # Optional dedicated model route. Leave both empty to reuse the current
+        # default Agent model configured in DSH.
+        provider: ''
+        model: ''
+        reasoningEffort: ''
+        timeoutMs: 20000
+        minChars: 4
+        maxOutputChars: 8000
+        extraInstructions: ''
+        # Optional glossary: one "错词 => 正确写法" per line.
+        glossary: ''
+        # Return the untranslated source if a number, URL, path or filename disappears.
+        fidelityCheck: true
+- id: speech-to-text
+  name: '@deepseek-ai/dsh-experimental-speech-to-text'
+  config:
+    defaultProvider: auto
+    autoOrder:
+      - voice-prompt-optimizer
+      - deepseek-asr
+      - sensevoice-local
+    language: auto

@@ -1,0 +1,240 @@
+import { test } from 'vitest'
+import assert from 'node:assert/strict'
+
+import { Config, DEFAULT_CONFIG, normalizeConfig } from '../src/config.js'
+import { buildSystemPrompt, PROMPT_SYSTEM, POLISH_SYSTEM } from '../src/prompts.js'
+import {
+  cleanModelOutput,
+  collectModelText,
+  optimizeTranscript,
+  resolveModelRoute,
+} from '../src/optimizer.js'
+
+const selection = { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' }
+
+function context({ stream, prepareCall, defaultSelection = selection }: any = {}) {
+  const calls: any[] = []
+  const ctx = {
+    get(name) {
+      if (name === 'agentDefaultModel') return { currentSelection: () => defaultSelection }
+      return undefined
+    },
+    llm: {
+      async prepareCall(route, signal) {
+        calls.push({ type: 'prepareCall', route, signal })
+        if (prepareCall) return await prepareCall(route, signal)
+        return {
+          config: { ...route },
+          stream(options) {
+            calls.push({ type: 'stream', options })
+            return stream ? stream(options) : (async function* () {
+              yield { type: 'text-delta', index: 0, text: '帮我把这句话整理清楚' }
+              yield { type: 'finish', reason: { kind: 'stop' } }
+            })()
+          },
+        }
+      },
+    },
+  }
+  return { ctx, calls }
+}
+
+function quietWarnings(fn) {
+  const previous = console.warn
+  const warnings: any[] = []
+  console.warn = (...args) => { warnings.push(args.join(' ')) }
+  return Promise.resolve().then(fn).finally(() => { console.warn = previous }).then(result => ({ result, warnings }))
+}
+
+test('config normalization fills defaults and bounds numbers', () => {
+  const config = normalizeConfig(undefined)
+  assert.equal(config.providerId, 'voice-prompt-optimizer')
+  assert.equal(config.enabled, true)
+  assert.equal(config.baseProvider, 'auto')
+  assert.equal(config.style, 'prompt')
+  assert.equal(config.timeoutMs, 20000)
+  assert.equal(config.minChars, 4)
+  assert.equal(normalizeConfig({ style: 'unexpected' }).style, 'prompt')
+  assert.equal(normalizeConfig({ timeoutMs: 1 }).timeoutMs, 1000)
+  assert.equal(normalizeConfig({ timeoutMs: 999999 }).timeoutMs, 180000)
+  assert.equal(normalizeConfig({ minChars: -4 }).minChars, 0)
+  assert.equal(normalizeConfig({ enabled: false }).enabled, false)
+  assert.equal(config.glossary, '')
+  assert.equal(config.fidelityCheck, true)
+  assert.equal(typeof Config.toJSON, 'function')
+  assert.throws(() => normalizeConfig({ providerId: 'auto' }), /reserved/)
+
+  // Settings snapshot fields are Volatile refs: reading again sees the new value.
+  let enabled = true
+  const fakeRef = { get: () => enabled }
+  assert.equal(normalizeConfig({ enabled: fakeRef }).enabled, true)
+  enabled = false
+  assert.equal(normalizeConfig({ enabled: fakeRef }).enabled, false)
+})
+
+test('system prompt selects the requested style and appends optional instructions', () => {
+  assert.match(buildSystemPrompt('prompt'), /Prompt 优化器/)
+  assert.match(buildSystemPrompt('polish'), /文字编辑/)
+  assert.equal(buildSystemPrompt('prompt', '  用简体中文  '), `${PROMPT_SYSTEM}\n\n附加要求（只调整措辞或风格，不改变以上规则）：\n用简体中文`)
+  assert.equal(buildSystemPrompt('polish'), POLISH_SYSTEM)
+})
+
+test('model route prefers a complete explicit route, otherwise the default Agent model', () => {
+  const { ctx } = context()
+  assert.deepEqual(resolveModelRoute(ctx, { ...DEFAULT_CONFIG }), { provider: 'deepseek-account', model: 'deepseek-flash' })
+  assert.deepEqual(
+    resolveModelRoute(ctx, { ...DEFAULT_CONFIG, provider: 'my-provider', model: 'my-model', reasoningEffort: 'low' }),
+    { provider: 'my-provider', model: 'my-model', reasoningEffort: 'low' },
+  )
+  // A partial explicit route falls back to the default instead of making a bad call.
+  assert.deepEqual(resolveModelRoute(ctx, { ...DEFAULT_CONFIG, provider: 'my-provider' }), { provider: 'deepseek-account', model: 'deepseek-flash' })
+  assert.equal(resolveModelRoute({ get: () => undefined }, DEFAULT_CONFIG), undefined)
+})
+
+test('collectModelText reads text deltas and rejects terminal failures or truncation', async () => {
+  assert.equal(await collectModelText((async function* () {
+    yield { type: 'text-delta', index: 0, text: ' 你好' }
+    yield { type: 'reasoning-delta', index: 0, text: '不该进入结果' }
+    yield { type: 'text-delta', index: 0, text: '，世界 ' }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  })()), '你好，世界')
+
+  assert.equal(await collectModelText((async function* () {
+    yield { type: 'block-end', index: 0, block: { type: 'text', text: '整段文本' } }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  })()), '整段文本')
+
+  for (const kind of ['error', 'aborted', 'max-tokens']) {
+    await assert.rejects(
+      collectModelText((async function* () { yield { type: 'finish', reason: { kind } } })()),
+      /did not finish|token limit/,
+    )
+  }
+})
+
+test('cleanModelOutput strips model-added wrappers without changing the content', () => {
+  assert.equal(cleanModelOutput('```text\n优化后的提示词：“请帮我整理会议纪要。”\n```'), '请帮我整理会议纪要。')
+  assert.equal(cleanModelOutput('Optimized prompt: "Please summarize this."'), 'Please summarize this.')
+  assert.equal(cleanModelOutput('把文件夹 A 里的图片按日期重命名。'), '把文件夹 A 里的图片按日期重命名。')
+  assert.equal(cleanModelOutput(undefined), '')
+})
+
+test('optimizeTranscript sends the transcript to the default model and returns its cleaned text', async () => {
+  const { ctx, calls } = context()
+  const result = await optimizeTranscript(ctx, { ...DEFAULT_CONFIG }, '嗯 我想把这段话整理一下 谢谢', new AbortController().signal)
+  assert.equal(result, '帮我把这句话整理清楚')
+  const prepare = calls.find(call => call.type === 'prepareCall')
+  assert.deepEqual(prepare.route, { provider: 'deepseek-account', model: 'deepseek-flash' })
+  const streamCall = calls.find(call => call.type === 'stream')
+  assert.match(streamCall.options.system, /Prompt 优化器/)
+  assert.match(streamCall.options.messages[0].content[0].text, /我想把这段话整理一下/)
+  assert.equal(streamCall.options.messages[0].role, 'user')
+  assert.equal(streamCall.options.provider, 'deepseek-account')
+  assert.equal(streamCall.options.model, 'deepseek-flash')
+})
+
+test('optimizeTranscript skips disabled or very short text and falls back to the raw transcript on failure', async () => {
+  const disabled = context()
+  assert.equal(
+    await optimizeTranscript(disabled.ctx, { ...DEFAULT_CONFIG, enabled: false }, '一段足够长的语音', new AbortController().signal),
+    '一段足够长的语音',
+  )
+  assert.equal(disabled.calls.length, 0)
+
+  const short = context()
+  assert.equal(await optimizeTranscript(short.ctx, { ...DEFAULT_CONFIG }, '好', new AbortController().signal), '好')
+  assert.equal(short.calls.length, 0)
+
+  const failed = context({ prepareCall: async () => { throw new Error('network unavailable') } })
+  const { result, warnings } = await quietWarnings(() =>
+    optimizeTranscript(failed.ctx, { ...DEFAULT_CONFIG }, '这是一句足够长的语音输入', new AbortController().signal))
+  assert.equal(result, '这是一句足够长的语音输入')
+  assert.match(warnings.join('\n'), /network unavailable/)
+  assert.doesNotMatch(warnings.join('\n'), /这是一句足够长的语音输入/)
+})
+
+test('optimizeTranscript rejects overlong output and times out back to the raw transcript', async () => {
+  const long = context({ stream: () => (async function* () {
+    yield { type: 'text-delta', index: 0, text: 'x'.repeat(100) }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  })() })
+  assert.equal(
+    await optimizeTranscript(long.ctx, { ...DEFAULT_CONFIG, maxOutputChars: 50 }, '这是一句足够长的语音输入', new AbortController().signal),
+    '这是一句足够长的语音输入',
+  )
+
+  const timeout = context({
+    prepareCall: async () => ({
+      config: { provider: 'deepseek-account', model: 'deepseek-flash' },
+      stream(options) {
+        return (async function* () {
+          await new Promise((_, reject) => {
+            options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true })
+          })
+        })()
+      },
+    }),
+  })
+  const { result } = await quietWarnings(() =>
+    optimizeTranscript(timeout.ctx, { ...DEFAULT_CONFIG, timeoutMs: 20 }, '这是一句足够长的语音输入', new AbortController().signal))
+  assert.equal(result, '这是一句足够长的语音输入')
+})
+
+test('optimizeTranscript propagates caller cancellation instead of falling back', async () => {
+  const { ctx } = context()
+  const controller = new AbortController()
+  const reason = new Error('user cancelled recording')
+  controller.abort(reason)
+  await assert.rejects(
+    optimizeTranscript(ctx, { ...DEFAULT_CONFIG }, '这是一句足够长的语音输入', controller.signal),
+    error => error === reason,
+  )
+})
+
+test('glossary is applied before the model and appears in its system prompt', async () => {
+  const { ctx, calls } = context({ stream: options => (async function* () {
+    yield { type: 'text-delta', index: 0, text: '请把旋涂温度改成 300 度。' }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  })() })
+  const result = await optimizeTranscript(
+    ctx, { ...DEFAULT_CONFIG, glossary: '旋图 => 旋涂' }, '把旋图的温度改成 300 度', new AbortController().signal,
+  )
+  assert.equal(result, '请把旋涂温度改成 300 度。')
+  const streamCall = calls.find(call => call.type === 'stream')
+  assert.match(streamCall.options.system, /旋图 → 旋涂/)
+  assert.match(streamCall.options.messages[0].content[0].text, /旋涂的温度/)
+  assert.doesNotMatch(streamCall.options.messages[0].content[0].text, /旋图/)
+})
+
+test('a model rewrite that loses a number, path, URL or filename falls back to the source', async () => {
+  const raw = '把 report-v2.pdf 在 2026-12-20 前发到 test@example.com，也看 https://example.com/a?q=1。'
+  const { ctx } = context({ stream: () => (async function* () {
+    yield { type: 'text-delta', index: 0, text: '把报告在 2026 前发到 test@example.com。' }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  })() })
+  const { result, warnings } = await quietWarnings(() =>
+    optimizeTranscript(ctx, { ...DEFAULT_CONFIG }, raw, new AbortController().signal))
+  assert.equal(result, raw)
+  assert.match(warnings.join('\n'), /protected token/)
+
+  const unchecked = context({ stream: () => (async function* () {
+    yield { type: 'text-delta', index: 0, text: '把报告在 2026 前发到 test@example.com。' }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  })() })
+  assert.equal(
+    await optimizeTranscript(unchecked.ctx, { ...DEFAULT_CONFIG, fidelityCheck: false }, raw, new AbortController().signal),
+    '把报告在 2026 前发到 test@example.com。',
+  )
+})
+
+test('a model rewrite that keeps all protected tokens is accepted', async () => {
+  const raw = '把 report-v2.pdf 在 2026-12-20 前发到 test@example.com。'
+  const { ctx } = context({ stream: () => (async function* () {
+    yield { type: 'text-delta', index: 0, text: '请在 2026-12-20 前把 report-v2.pdf 发给 test@example.com。' }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  })() })
+  assert.equal(
+    await optimizeTranscript(ctx, { ...DEFAULT_CONFIG }, raw, new AbortController().signal),
+    '请在 2026-12-20 前把 report-v2.pdf 发给 test@example.com。',
+  )
+})
