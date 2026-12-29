@@ -51,6 +51,18 @@ pnpm test
 
 - 版本号在 `packages/dsh-voice-sayprompt/package.json` 修改，并同步更新 `packages/dsh-voice-sayprompt/CHANGELOG.md`。
 - 发布前在包目录执行 `npm pack --dry-run`（会触发 `prepack` 构建），确认包内只包含 `dist/`、`cordis.patch.yml`、`locale/`、`icon.svg`、README、LICENSE、CHANGELOG、UPGRADE-CHECKLIST。
-- 从 `packages/dsh-voice-sayprompt/` 执行 `npm publish --access public`；不要从 workspace 根发布私有包。
+- npm 使用 staged publishing 作为标准发布流程，需要 npm CLI `>= 11.15.0`（`npm stage publish`）。本机 npm 较旧时可从包目录通过 `npx npm@11.15.0 ...` 临时执行；不要从 workspace 根发布私有包。
+
+  ```bash
+  cd packages/dsh-voice-sayprompt
+  npm pack --dry-run
+  npx npm@11.15.0 stage publish --access public
+  npx npm@11.15.0 stage list
+  npx npm@11.15.0 stage view <stage-id>
+  npx npm@11.15.0 stage approve <stage-id>   # 批准需要维护者 2FA
+  npx npm@11.15.0 stage reject <stage-id>
+  ```
+
+  `stage publish` 只把版本送入 npm 暂存区，**不需要 2FA/OTP**，也不会立即公开可安装；维护者需在 npmjs.com 或 CLI 中执行 `stage approve`（批准这一步需要 2FA），之后该版本才正式发布。不要使用直接 `npm publish --access public` 作为标准流程（它会要求 OTP）。
 - 仓库地址或包名变化时，同步更新包 `package.json` 的 `repository` / `homepage` / `bugs`，以及 `market/awesome-dsh-plugin/` 下的条目文件名、`url` 与 `name`。
 - 市场条目的中英文描述保持准确、简洁，不夸大功能。
