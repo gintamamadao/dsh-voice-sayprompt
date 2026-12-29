@@ -93,7 +93,7 @@ test('settings component renders its ready state through the React element API',
 
   const value = {
     enabled: true, baseProvider: 'auto', style: 'prompt', provider: '', model: '', reasoningEffort: '',
-    timeoutMs: 20000, minChars: 4, maxOutputChars: 8000, extraInstructions: '', glossary: '', fidelityCheck: true,
+    timeoutMs: 20000, minChars: 4, maxOutputChars: 8000, extraInstructions: '', globalPrompt: '', glossary: '', fidelityCheck: true,
   }
   const snapshot = { status: 'ready', value, writable: true, revision: 3 }
   const form = { getSnapshot: () => snapshot, subscribe: () => () => {}, set: async () => true }
@@ -105,4 +105,6 @@ test('settings component renders its ready state through the React element API',
   assert.ok(elements.includes('title'))
   assert.ok(elements.some(node => node.type === 'select'))
   assert.ok(elements.some(node => node.type === 'textarea'))
+  assert.ok(elements.some(node => node.props?.id === 'vpo-global-prompt'))
+  assert.equal(elements.some(node => node.props?.id === 'vpo-contexts'), false)
 })

@@ -2,6 +2,7 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 
 import { apply, Config } from '../src/index.js'
+import { REOPTIMIZE_ROUTE, STATUS_ROUTE } from '../src/contexts.js'
 
 const SELF = 'voice-prompt-optimizer'
 const RAW = '嗯 我想把今天的会议内容整理成待办 就这些'
@@ -14,6 +15,7 @@ function view(id, phase, extras = {}) {
 function makeWorld(options: any = {}) {
   const calls: any = { base: [], transcribe: [], prepare: [], cancel: [], llmRoutes: [], llmStream: [] }
   const cleanups: any[] = []
+  const routes: any[] = []
   const registered = new Map<string, any>()
   const deepseekView = view('deepseek-asr', options.deepseekReady === false ? 'unavailable' : 'ready', {
     name: 'DeepSeek', location: 'cloud', languages: ['auto'],
@@ -99,9 +101,23 @@ function makeWorld(options: any = {}) {
     effect(fn) {
       cleanups.push(fn())
     },
+    inject(deps, callback) {
+      if (!deps.includes('connection')) return
+      callback({
+        connection: {
+          fetch: {
+            register(route) {
+              routes.push(route)
+              return () => { routes.splice(routes.indexOf(route), 1) }
+            },
+          },
+        },
+        effect(fn) { cleanups.push(fn()) },
+      })
+    },
   }
 
-  return { ctx, calls, registered, cleanups }
+  return { ctx, calls, registered, cleanups, routes }
 }
 
 async function dispose(world) {
@@ -215,4 +231,32 @@ test('exports a settings schema and reads live config changes on the next transc
   assert.equal(result.text, RAW)
   assert.equal(world.calls.llmRoutes.length, before)
   await dispose(world)
+})
+
+test('registers the owner route for re-optimizing with selected conversation messages', async () => {
+  const world = makeWorld()
+  apply(world.ctx, {
+    globalPrompt: '面向代码评审',
+  })
+  assert.deepEqual(world.routes.map(route => route.path), [STATUS_ROUTE, REOPTIMIZE_ROUTE])
+
+  const statusRoute = world.routes.find(route => route.path === STATUS_ROUTE)
+  const statusResponse = await statusRoute.fetch(new Request(`http://localhost${STATUS_ROUTE}`))
+  assert.deepEqual(await statusResponse.json(), { enabled: true, providerId: SELF })
+
+  const reoptimizeRoute = world.routes.find(route => route.path === REOPTIMIZE_ROUTE)
+  const response = await reoptimizeRoute.fetch(new Request(`http://localhost${REOPTIMIZE_ROUTE}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      text: '帮我看下旋图的方案',
+      messages: [{ role: 'assistant', text: '上一条回复在讨论旋涂工艺。' }],
+    }),
+  }))
+  assert.deepEqual(await response.json(), { ok: true, text: OPTIMIZED })
+  assert.match(world.calls.llmStream.at(-1).system, /面向代码评审/)
+  assert.match(world.calls.llmStream.at(-1).messages[0].content[0].text, /上一条回复在讨论旋涂工艺。/)
+
+  await dispose(world)
+  assert.equal(world.routes.length, 0)
 })

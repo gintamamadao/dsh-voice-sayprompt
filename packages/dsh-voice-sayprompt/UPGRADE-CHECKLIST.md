@@ -3,7 +3,7 @@
 每次升级 **DSH**（或本插件、或官方 Voice input 相关包）后，按这份清单快速回归。
 目标：5 分钟内确认官方语音输入、Prompt 优化、录音完成弹窗与确认发布都仍然可靠。
 
-- 适用基线：DSH `0.4.0-rc.1`，插件 `0.2.4`
+- 适用基线：DSH `0.4.0-rc.1`，插件 `0.3.0`
 - 环境要求：Node.js 22+、pnpm 11
 - 升级前先记录：旧 DSH 版本 → 新 DSH 版本；插件版本/提交；是否升级了 `@deepseek-ai/dsh-*` 实验性语音包
 - 升级前建议先读 DSH 的升级说明，并保留上一个可用的插件版本，方便回退
@@ -18,7 +18,7 @@ git status --short
 git log -1 --oneline
 pnpm install --frozen-lockfile
 pnpm typecheck
-pnpm test:voice-prompt-optimizer
+pnpm test:sayprompt
 ```
 
 验收标准：
@@ -35,8 +35,8 @@ pnpm test:voice-prompt-optimizer
 
 - [ ] `include:voice-prompt-optimizer`（`dsh-voice-sayprompt`）为 `enabled: true`、`fiberPhase: "active"`
 - [ ] 插件管理器重载结果无 warning（`set_plugin` 启用或重新安装后）
-- [ ] 「插件」页显示 **SayPrompt**，版本为 `0.2.4`（或本次升级后的版本）
-- [ ] 设置侧栏仍有 **SayPrompt 设置** 页面，能读取并保存 `enabled` / `style` / `provider` / `model` 等字段
+- [ ] 「插件」页显示 **SayPrompt**，版本为 `0.3.0`（或本次升级后的版本）
+- [ ] 设置侧栏仍有 **SayPrompt 设置** 页面，能读取并保存 `enabled` / `style` / `provider` / `model` / `globalPrompt` 等字段
 - [ ] 实时 Client Slots 检查 `shell.overlay` 时，仍能看到 **`voice-prompt-optimizer-publish`**、`active: true`（若看不到，先刷新页面或重启 DSH 再查）
 
 > 如果插件管理器报旧路径/模块加载错误：先确认 profile 的 `link:` 指向本仓库的 `packages/dsh-voice-sayprompt`（或已从 npm 安装），再完全退出并重启 DSH。运行中的旧 DSH 进程可能缓存了升级前的模块路径。
@@ -46,7 +46,7 @@ pnpm test:voice-prompt-optimizer
 - [ ] 在「设置 → 语音输入 → 识别服务」中仍能看到 **SayPrompt**
 - [ ] 自动选择仍经过本插件（`cordis.patch.yml` 仍把自己放在 `autoOrder` 第一位）
 - [ ] 录一句短语音并停止：能完成识别并返回优化后的文本
-- [ ] 关闭优化（或切回官方识别器）时，官方语音输入仍能正常转写
+- [ ] 关闭优化（或切回官方识别器）时，官方语音输入仍能正常转写，且不出现 SayPrompt 完成弹窗
 - [ ] 识别/优化失败、超时或返回空内容时，回退到原始转写且不卡住
 - [ ] 录音中取消，不产生消息，也不留下卡住的弹窗
 
@@ -57,18 +57,23 @@ pnpm test:voice-prompt-optimizer
 - [ ] 说完点击停止后，页面出现居中弹窗 **「正在完成转录…」**，带不确定进度条
 - [ ] 弹窗出现时机在录音结束后、最终文本返回前，而不是等结果回来才出现
 - [ ] 识别/优化完成后弹窗变为 **「转录已完成」**，显示可编辑文本域（`textarea.vpo-publish-editor`）并填入最终优化文本，焦点已在文本域
+- [ ] 录入前输入框草稿已有文字时，弹窗文本域显示的是「原有草稿 + 本次语音转写」的完整合并文本，而不是只有本次转写
 - [ ] 修改文本域内容后点 **「确认发送」**，发送的是**编辑后的文本**，不是原转录文本；官方输入框按正常流程清空；不出现重复消息或重复草稿
-- [ ] 在文本域里修改后按 Ctrl/Cmd+Enter 也能发送编辑后的文本
+- [ ] 在文本域里修改后按 Enter 直接发送编辑后的文本，Shift+Enter 换行，Ctrl/Cmd+Enter 也能发送；焦点在弹窗容器上时按 Enter 也能发送
 - [ ] 清空文本域（或只留空白）时「确认发送」按钮禁用，点击不会发送
-- [ ] 输入框中转录文本前后已有其他草稿时，确认发送只替换转录片段并保留前后内容；草稿为空或已不含原转录时，编辑后的文本作为整个草稿发送
+- [ ] 弹窗「会话上下文」能列出当前会话里的最近用户/助手文本消息（如你上一条消息或我上一条回复），不显示工具调用/推理/注入上下文
+- [ ] 勾选多个历史消息后点「结合所选上下文重新优化」：请求只包含所选消息和当前文本，按钮先禁用防重复，成功后文本域更新且可继续编辑/确认；未选消息时按钮禁用
+- [ ] 不勾选任何会话上下文时，点「重新优化当前文本」可直接对弹窗内的完整文案（含原有草稿 + 语音转写）再优化一次；成功后文本域更新，失败时保留当前文本
+- [ ] 输入框已有文字时，修改弹窗中合并后的完整文本并确认发送，发送的是修改后的完整文本且不丢失原有文字；暂不发送也会把编辑后的完整文本写回草稿
 - [ ] 会话正在运行时点确认，按官方默认排队/发送策略处理，与手动发送行为一致
 
 非发送路径：
 
 - [ ] 进度中弹窗可出现「正在完成转录…」并停留；点 **「隐藏」** 或 Esc 只关闭弹窗，后台转写仍完成，文本仍写入输入框
-- [ ] 完成后点 **「暂不发送」** 或 Esc：弹窗关闭，输入框草稿保留，可继续编辑或手动发送
+- [ ] 完成后点 **「暂不发送」** 或 Esc：弹窗关闭且不发送；若文本域已修改，编辑后的文本会写回输入框草稿（保留转录前后的其他草稿内容），可继续编辑或手动发送
 - [ ] 弹窗打开/关闭时焦点返回合理位置；Tab 循环包含文本域和按钮，不会跑出弹窗；Esc 不会误发给其他层
 - [ ] 弹窗显示错误提示时，文本域里已做的编辑不被重置
+- [ ] 重新优化失败/超时/保真校验未通过时，弹窗保留当前文本并显示对应原因，不自动发送
 
 异常路径：
 
@@ -95,6 +100,8 @@ pnpm test:voice-prompt-optimizer
 - [ ] `sessions.scope(sessionId)`、`conversation.input.for(scope)` 仍可用
 - [ ] `SessionInput` 仍有 `state.getSnapshot().draft`、`setDraft(text)`、`submit()`
 - [ ] `shell.overlay` 仍是 root scope 的 list slot，且本插件 id `voice-prompt-optimizer-publish` 未被其他插件占用
+- [ ] Host 仍可通过 `ctx.inject(['connection'], scope => scope.connection.fetch.register(...))` 注册 owner-only 路由 `/api/voice-prompt-optimizer/status`（GET）与 `/api/voice-prompt-optimizer/reoptimize`（POST）
+- [ ] Client 仍能通过 `ctx.sessions.binding(sessionId).eventSource.getSnapshot().entries` 读取当前会话事件窗口，并把所选历史消息随同源 `fetch` 请求发给 Host（Web 与 Desktop 的 `/api` 载体均可用）
 - [ ] Client 仍把 `react` / `react-dom` 作为 external，由 DSH 模块表提供
 - [ ] 官方实验性语音包（`dsh-experimental-client-ui-voice-input`、`dsh-experimental-api-speech-to-text`、`dsh-experimental-speech-to-text`）的版本/接口没有变化；如变化，先检查再改本插件
 - [ ] `package.json` 的 `engines.dsh` 仍覆盖新 DSH 版本；DSH 进入新版本线（如 0.5+）时需要更新范围并完整回归
@@ -111,7 +118,10 @@ pnpm test:voice-prompt-optimizer
 | 弹窗出现但文本没有进入输入框 | 官方 Voice input 的 `insertText` 行为变化；本插件不会自动写官方 DOM，需检查官方语音包 |
 | 确认后草稿里还残留重复文本 | 官方发送成功后的清空逻辑变化；或草稿里含原转录前后其他内容时只替换了转录片段（本插件 0.2.3 起的预期行为）；检查 `conversation.input` 的 `setDraft` / `submit` 是否仍同步生效 |
 | 确认发送的内容仍是原转录而不是编辑后的文本 | 检查 `publish.confirm(editedText)` 是否仍被调用、`src/publish.ts` 中草稿替换逻辑和官方 `setDraft` 是否变化 |
-| 插件启用失败 / `failed to import` | 先跑 `pnpm test:voice-prompt-optimizer` 看构建；检查 `engines.dsh`；检查 profile link 是否指向当前包目录；看插件管理器诊断 |
+| 弹窗不出现或出现时机不对 | Host 是否注册 `/api/voice-prompt-optimizer/status`；当前识别服务是否实际为 SayPrompt（官方自动选择是否经过本插件）；`enabled` 是否为 true；请求里的 `providerId` 是否等于插件 `providerId`（配置自定义后需重载） |
+| 弹窗看不到会话消息或提示读取失败 | `ctx.sessions.binding(sessionId)` 是否存在且 `eventSource` 可用；当前会话事件窗口是否已加载（极短会话可能还没有历史用户/助手文本消息）；看 Host/Client 控制台诊断 |
+| 点「结合所选上下文重新优化」提示失败 | 检查 Host 是否注册 `/api/voice-prompt-optimizer/reoptimize`；检查 `enabled`、模型路由/网络/超时、`maxOutputChars`、保真校验；失败时当前文本会保留 |
+| 插件启用失败 / `failed to import` | 先跑 `pnpm test:sayprompt` 看构建；检查 `engines.dsh`；检查 profile link 是否指向当前包目录；看插件管理器诊断 |
 | 只想临时关闭确认发布功能，不影响官方语音输入 | 可在输入框手动发送；不要把本插件与官方 Voice input 一起禁用。若要彻底停用确认弹窗，可停用本插件并在语音输入里切回官方 DeepSeek / SenseVoice 识别器（官方语音输入仍可用） |
 
 ## 7. 回退方式

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0 — 2026-12-28
+
+- Improve the built-in `prompt` / `polish` instructions so the model can use the glossary and selected conversation messages to repair clearly misrecognized proper nouns, product/project names, technical terms, acronyms, and names without inventing new information.
+- Add `globalPrompt` for a user-configured global optimization direction applied to every initial and context-aware pass.
+- In the completed-transcription dialog, load recent user/assistant text messages from the current conversation, select one or more, and re-optimize the current text with them through an authenticated owner-only Host route. Only selected messages and the current text are sent; failures keep the current text and show a localized reason.
+- When the composer draft already contains text, the completed-transcription dialog now shows the combined draft (existing input text plus the voice transcript); edits, re-optimization, confirm, and dismiss operate on that complete text instead of only the transcript.
+- Pressing Enter in the completed-transcription dialog now sends the edited text immediately, including when focus is on the dialog itself; Shift+Enter inserts a newline and Ctrl/Cmd+Enter still confirms.
+- Add a direct **Re-optimize text** action in the completed-transcription dialog that optimizes the entire displayed text (including pre-existing composer text plus the voice transcript) without requiring selected conversation context.
+- Gate the completion dialog to transcriptions handled by SayPrompt while optimization is enabled: the Client checks the new owner-only status route and passes through official-recognizer transcriptions (and disabled optimization) without showing the dialog.
+- Closing the completed-transcription dialog with **Not now** or Escape now writes any edited popup text back to the composer draft (without sending) before hiding; blank or unchanged edits leave the draft untouched.
+- Update settings page fields, locale metadata, README, upgrade checklist, defaults, tests, and package version.
+
 ## 0.2.5 — 2026-12-28
 
 - Refresh npm package metadata so the npmjs.com package page displays the packaged README. No functional changes.

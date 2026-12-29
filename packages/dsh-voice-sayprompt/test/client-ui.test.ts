@@ -18,6 +18,7 @@ const BASE_VALUE = {
   minChars: 4,
   maxOutputChars: 8000,
   extraInstructions: '',
+  globalPrompt: '',
   glossary: '',
   fidelityCheck: true,
 }
@@ -168,9 +169,11 @@ describe('voice optimizer settings page', () => {
     expect(enabled.checked).toBe(true)
     expect(fidelity.checked).toBe(true)
     expect(select.value).toBe('prompt')
-    expect(textareas).toHaveLength(2)
+    expect(textareas).toHaveLength(3)
     expect(numberInputs).toHaveLength(3)
     expect(container.querySelector('h2')!.textContent).toBe('title')
+    expect(container.querySelector('#vpo-global-prompt')).not.toBeNull()
+    expect(container.querySelector('#vpo-contexts')).toBeNull()
 
     await act(async () => { enabled.click() })
     expect(form.calls).toContainEqual(['enabled', false])
@@ -186,10 +189,16 @@ describe('voice optimizer settings page', () => {
     expect(form.calls).toContainEqual(['fidelityCheck', false])
 
     await act(async () => {
-      textareas[0].value = '旋图 => 旋涂'
-      textareas[0].dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+      textareas[2].value = '旋图 => 旋涂'
+      textareas[2].dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
     })
     expect(form.calls).toContainEqual(['glossary', '旋图 => 旋涂'])
+
+    await act(async () => {
+      textareas[0].value = '面向代码评审'
+      textareas[0].dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    })
+    expect(form.calls).toContainEqual(['globalPrompt', '面向代码评审'])
 
     await act(async () => {
       numberInputs[0].value = '30000'

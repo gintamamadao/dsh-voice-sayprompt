@@ -28,6 +28,8 @@
         minChars: 4
         maxOutputChars: 8000
         extraInstructions: ''
+        # Optional global direction for every optimization pass.
+        globalPrompt: ''
         # Optional glossary: one "错词 => 正确写法" per line.
         glossary: ''
         # Return the untranslated source if a number, URL, path or filename disappears.

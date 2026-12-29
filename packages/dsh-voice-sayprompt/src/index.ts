@@ -12,6 +12,8 @@ import { Config, DEFAULT_PROVIDER_NAME, normalizeConfig } from './config.js'
 export { Config }
 import { optimizeTranscript } from './optimizer.js'
 import type { ModelStreamChunk, PreparedModelCall, VoiceModelRoute } from './optimizer.js'
+import { createVoiceContextRoutes } from './routes.js'
+import type { VoiceContextRoute } from './routes.js'
 import {
   availableLanguages,
   effectivePreparation,
@@ -71,6 +73,22 @@ export interface VoiceHostContext {
     prepareCall(route: VoiceModelRoute, signal: AbortSignal): Promise<PreparedModelCall>
   }
   get(name: string): unknown
+  inject?(
+    deps: string[],
+    callback: (scope: VoiceHostScope) => unknown,
+  ): unknown
+  effect(
+    callback: () => void | (() => void | Promise<void>),
+    label?: string,
+  ): unknown
+}
+
+export interface VoiceHostScope {
+  connection?: {
+    fetch: {
+      register(route: VoiceContextRoute): () => void | Promise<void>
+    }
+  }
   effect(
     callback: () => void | (() => void | Promise<void>),
     label?: string,
@@ -193,6 +211,23 @@ export function apply(ctx: VoiceHostContext, rawConfig?: unknown): void {
       listeners.clear()
     }
   })
+
+  // The completion popup uses these owner-only routes to reload configured
+  // contexts and to run one extra optimization pass with the selected ones.
+  // `connection` is optional so headless/tests can still load the provider.
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['connection'], (scope) => {
+      const connection = scope.connection
+      if (connection === undefined || typeof connection.fetch?.register !== 'function') return
+      if (typeof scope.effect !== 'function') return
+      for (const route of createVoiceContextRoutes(ctx, readConfig)) {
+        scope.effect(
+          () => connection.fetch.register(route),
+          `voice-prompt-optimizer: ${route.path}`,
+        )
+      }
+    })
+  }
 }
 
 export type { ModelStreamChunk }

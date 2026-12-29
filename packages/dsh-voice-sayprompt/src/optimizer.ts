@@ -4,6 +4,7 @@ import { buildSystemPrompt, buildUserContent } from './prompts.js'
 import { missingProtectedTokens } from './fidelity.js'
 import { applyGlossary, glossaryHint } from './glossary.js'
 import type { VoiceConfig } from './config.js'
+import type { ReoptimizeMessage } from './contexts.js'
 
 const LOG_PREFIX = '[voice-prompt-optimizer]'
 
@@ -31,6 +32,29 @@ export interface VoiceOptimizerContext {
   llm: {
     prepareCall(route: VoiceModelRoute, signal: AbortSignal): Promise<PreparedModelCall>
   }
+}
+
+export interface OptimizeOptions {
+  /** Historical conversation messages selected for this pass (from the popup). */
+  messages?: readonly ReoptimizeMessage[]
+  /** Explicit re-optimization should run even for short text. */
+  bypassMinChars?: boolean
+}
+
+export type OptimizeFailureCode =
+  | 'disabled'
+  | 'short'
+  | 'no-route'
+  | 'empty-output'
+  | 'too-long'
+  | 'fidelity'
+  | 'timeout'
+  | 'model-error'
+
+export interface OptimizeResult {
+  text: string
+  optimized: boolean
+  code?: OptimizeFailureCode
 }
 
 /**
@@ -117,27 +141,30 @@ export function cleanModelOutput(value: unknown): string {
 }
 
 /**
- * Optimize one non-empty transcript. Returns the original text whenever the
- * model is unavailable, times out, or produces an unusable answer. Caller
- * cancellation is propagated so the official voice UI can end cleanly.
+ * Optimize one non-empty transcript and report whether the model answer was
+ * accepted. Returns the fallback text whenever the model is unavailable,
+ * times out, or produces an unusable answer. Caller cancellation is
+ * propagated so the official voice UI can end cleanly.
  */
-export async function optimizeTranscript(
+export async function optimizeTranscriptResult(
   ctx: VoiceOptimizerContext,
   config: VoiceConfig,
   rawText: unknown,
   signal: AbortSignal,
-): Promise<string> {
+  options: OptimizeOptions = {},
+): Promise<OptimizeResult> {
   const raw = String(rawText)
-  if (!config.enabled) return raw
+  if (!config.enabled) return { text: raw, optimized: false, code: 'disabled' }
   // Configured glossary replacements are deterministic and run before the model.
   const source = applyGlossary(raw, config.glossary)
   const trimmed = source.trim()
-  if (trimmed === '' || trimmed.length < config.minChars) return source
+  const minChars = options.bypassMinChars === true ? 0 : config.minChars
+  if (trimmed === '' || trimmed.length < minChars) return { text: source, optimized: false, code: 'short' }
 
   const route = resolveModelRoute(ctx, config)
   if (route === undefined) {
     console.warn(`${LOG_PREFIX} prompt optimization skipped: no model route is configured`)
-    return source
+    return { text: source, optimized: false, code: 'no-route' }
   }
 
   if (signal.aborted) throw signal.reason ?? new Error('Speech transcription aborted')
@@ -150,34 +177,53 @@ export async function optimizeTranscript(
     const prepared = await ctx.llm.prepareCall(route, callSignal)
     const stream = prepared.stream({
       ...prepared.config,
-      messages: [{ role: 'user', content: [{ type: 'text', text: buildUserContent(trimmed) }] }],
-      system: buildSystemPrompt(config.style, config.extraInstructions, glossaryHint(config.glossary)),
+      messages: [{ role: 'user', content: [{ type: 'text', text: buildUserContent(trimmed, options.messages ?? []) }] }],
+      system: buildSystemPrompt(config.style, config.extraInstructions, glossaryHint(config.glossary), config.globalPrompt),
       signal: callSignal,
     })
     const candidate = await collectModelText(stream)
     const cleaned = applyGlossary(cleanModelOutput(candidate), config.glossary)
     if (cleaned === '') {
       console.warn(`${LOG_PREFIX} prompt optimization skipped: the model returned no usable text`)
-      return source
+      return { text: source, optimized: false, code: 'empty-output' }
     }
     if (cleaned.length > config.maxOutputChars) {
       console.warn(`${LOG_PREFIX} prompt optimization skipped: answer exceeded maxOutputChars`)
-      return source
+      return { text: source, optimized: false, code: 'too-long' }
     }
     if (config.fidelityCheck !== false) {
       const missing = missingProtectedTokens(source, cleaned)
       if (missing.length > 0) {
         console.warn(`${LOG_PREFIX} prompt optimization skipped: ${missing.length} protected token(s) missing`)
-        return source
+        return { text: source, optimized: false, code: 'fidelity' }
       }
     }
-    return cleaned
+    return { text: cleaned, optimized: true }
   } catch (error) {
     if (signal.aborted) throw signal.reason ?? error
     const reason = timeout.signal.aborted ? 'timeout' : (error instanceof Error ? error.message : String(error))
     console.warn(`${LOG_PREFIX} prompt optimization skipped: ${reason}`)
-    return source
+    return {
+      text: source,
+      optimized: false,
+      code: timeout.signal.aborted ? 'timeout' : 'model-error',
+    }
   } finally {
     clearTimeout(timer)
   }
+}
+
+/**
+ * Optimize one non-empty transcript. Returns the original text whenever the
+ * model is unavailable, times out, or produces an unusable answer. Caller
+ * cancellation is propagated so the official voice UI can end cleanly.
+ */
+export async function optimizeTranscript(
+  ctx: VoiceOptimizerContext,
+  config: VoiceConfig,
+  rawText: unknown,
+  signal: AbortSignal,
+  options: OptimizeOptions = {},
+): Promise<string> {
+  return (await optimizeTranscriptResult(ctx, config, rawText, signal, options)).text
 }

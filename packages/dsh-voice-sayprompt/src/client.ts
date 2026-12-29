@@ -9,6 +9,9 @@ import React from 'react'
 import { createPortal } from 'react-dom'
 
 import type { VoiceConfig } from './config.js'
+import { createVoiceContextsApi, defaultVoiceContextsApi } from './context-api.js'
+import type { VoiceContextsApi } from './context-api.js'
+import type { ConversationContextMessage, ReoptimizeErrorCode } from './contexts.js'
 import { createPublishBridge } from './publish.js'
 import type {
   PublishBridge,
@@ -74,7 +77,14 @@ interface InjectedPublishScope {
       current?: { getSnapshot(): { props?: Record<string, unknown> } }
     }
   }
-  sessions?: { scope(sessionId: string): unknown }
+  sessions?: {
+    scope(sessionId: string): unknown
+    binding?(sessionId: string): {
+      eventSource?: {
+        getSnapshot(): { entries?: unknown } | undefined
+      }
+    } | undefined
+  }
   conversation?: { input: { for(sessionScope: unknown): SessionInputLike } }
   slots?: SlotsService
   effect(callback: () => (() => void) | void, label?: string): unknown
@@ -91,6 +101,7 @@ interface VoiceClientContext {
 interface VoicePublishDialogProps {
   t: Translate
   publish: PublishController
+  contextsApi?: VoiceContextsApi
 }
 
 const NS = 'voice-prompt-optimizer-settings'
@@ -127,6 +138,9 @@ const h = React.createElement
       glossaryHint: '每行一条：错词 => 正确写法。发送给模型前先做本地替换。',
       extraInstructions: '额外要求',
       extraInstructionsHint: '可选。例如：用简体中文，保留英文产品名。',
+      promptTitle: '提示词与术语',
+      globalPrompt: '全局优化 Prompt',
+      globalPromptHint: '可选，最多 4000 字符。统一描述希望优化器扮演的角色、领域和风格；每次优化和结合上下文重新优化都会应用。',
       fidelityCheck: '保真校验',
       fidelityCheckHint: '数字、网址、路径或文件名从结果里消失时，改用原文。',
       saved: '已保存',
@@ -136,13 +150,35 @@ const h = React.createElement
       publishWorkingHint: '正在识别并优化语音内容，请稍候…',
       publishHide: '隐藏',
       publishReadyTitle: '转录已完成',
-      publishReadyHint: '可以直接修改下面的文本，确认后会发送编辑后的内容。',
+      publishReadyHint: '可以直接修改下面的文本；按 Enter 直接发送，Shift+Enter 换行，确认后会发送编辑后的内容。',
       publishEditLabel: '转录文本（可编辑）',
       publishConfirm: '确认发送',
       publishLater: '暂不发送',
       publishErrorNoSession: '找不到当前会话，请在输入框中手动发送。',
       publishErrorSessionChanged: '当前会话已切换，请回到原会话手动发送。',
       publishErrorSendFailed: '发送失败，请在输入框中重试。',
+      publishContextsTitle: '会话上下文',
+      publishContextsHint: '选择当前会话中的历史消息（例如你上一条消息或我上一条回复）作为参考，然后重新优化上面的文本；不选择不会改动。',
+      publishContextsLoading: '正在读取会话消息…',
+      publishContextsEmpty: '当前会话还没有可用的历史消息。',
+      publishContextsFailed: '无法读取当前会话的历史消息。',
+      publishContextsRetry: '重试',
+      publishContextRoleUser: '你',
+      publishContextRoleAssistant: '助手',
+      publishReoptimizeDirect: '重新优化当前文本',
+      publishReoptimize: '结合所选上下文重新优化',
+      publishReoptimizing: '正在重新优化…',
+      publishReoptimizeDone: '已重新优化。',
+      reoptErrorInvalid: '请求无效，请重试。',
+      reoptErrorDisabled: 'Prompt 优化已关闭，请在 SayPrompt 设置中启用。',
+      reoptErrorNoRoute: '当前没有可用的优化模型，请检查模型设置。',
+      reoptErrorTimeout: '重新优化超时，已保留当前文本。',
+      reoptErrorModel: '重新优化失败，已保留当前文本。',
+      reoptErrorEmptyOutput: '模型没有返回可用文本，已保留当前文本。',
+      reoptErrorTooLong: '模型结果过长，已保留当前文本。',
+      reoptErrorFidelity: '模型结果未通过保真校验，已保留当前文本。',
+      reoptErrorShort: '文本太短，未重新优化。',
+      reoptErrorNetwork: '无法连接优化服务，请稍后重试。',
     }
 
     const EN: Dictionary = {
@@ -176,6 +212,9 @@ const h = React.createElement
       glossaryHint: 'One per line: wrong => preferred. Literal replacement runs before the model.',
       extraInstructions: 'Extra instructions',
       extraInstructionsHint: 'Optional. For example: use Simplified Chinese and keep English product names.',
+      promptTitle: 'Prompt and glossary',
+      globalPrompt: 'Global optimization prompt',
+      globalPromptHint: 'Optional, up to 4000 characters. Set the optimizer’s role, domain and style for every pass, including re-optimization with context.',
       fidelityCheck: 'Fidelity check',
       fidelityCheckHint: 'Keep the source transcript if a number, URL, path, or filename disappears.',
       saved: 'Saved',
@@ -185,13 +224,35 @@ const h = React.createElement
       publishWorkingHint: 'Recognizing and optimizing your speech. This may take a moment…',
       publishHide: 'Hide',
       publishReadyTitle: 'Transcription ready',
-      publishReadyHint: 'You can edit the text below before confirming. The edited text will be sent.',
+      publishReadyHint: 'You can edit the text below. Press Enter to send, Shift+Enter for a new line, and the edited text will be sent.',
       publishEditLabel: 'Transcript (editable)',
       publishConfirm: 'Confirm & send',
       publishLater: 'Not now',
       publishErrorNoSession: 'No active session. Please send from the composer.',
       publishErrorSessionChanged: 'The active session changed. Please send from the original session.',
       publishErrorSendFailed: 'Sending failed. Please retry from the composer.',
+      publishContextsTitle: 'Conversation context',
+      publishContextsHint: 'Select earlier messages from this conversation (for example your last message or my previous reply) as reference, then re-optimize the text above. Nothing changes unless you choose at least one.',
+      publishContextsLoading: 'Loading conversation messages…',
+      publishContextsEmpty: 'No earlier messages in this conversation yet.',
+      publishContextsFailed: 'Could not read messages from this conversation.',
+      publishContextsRetry: 'Retry',
+      publishContextRoleUser: 'You',
+      publishContextRoleAssistant: 'Assistant',
+      publishReoptimizeDirect: 'Re-optimize text',
+      publishReoptimize: 'Re-optimize with selected context',
+      publishReoptimizing: 'Re-optimizing…',
+      publishReoptimizeDone: 'Re-optimized.',
+      reoptErrorInvalid: 'The request was invalid. Try again.',
+      reoptErrorDisabled: 'Prompt optimization is off. Enable it in SayPrompt settings.',
+      reoptErrorNoRoute: 'No optimization model is available. Check the model settings.',
+      reoptErrorTimeout: 'Re-optimization timed out. The current text was kept.',
+      reoptErrorModel: 'Re-optimization failed. The current text was kept.',
+      reoptErrorEmptyOutput: 'The model returned no usable text. The current text was kept.',
+      reoptErrorTooLong: 'The model answer was too long. The current text was kept.',
+      reoptErrorFidelity: 'The model answer failed the fidelity check. The current text was kept.',
+      reoptErrorShort: 'The text is too short to re-optimize.',
+      reoptErrorNetwork: 'Could not reach the optimization service. Try again.',
     }
 
     const CSS = `
@@ -210,12 +271,13 @@ const h = React.createElement
 .vpo-check { display: flex; align-items: flex-start; gap: 8px; margin: 8px 0 12px; }
 .vpo-check input { accent-color: var(--dsw-alias-brand-primary); width: 16px; height: 16px; margin: 2px 0 0; flex: none; }
 .vpo-notice { border: 1px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-2); border-radius: 8px; padding: 8px 10px; margin: 8px 0; }
+.vpo-settings .vpo-notice { position: sticky; top: 8px; z-index: 2; }
 .vpo-ok { color: var(--dsw-alias-state-success-primary); }
 .vpo-err { color: var(--dsw-alias-state-error-primary); }
 .vpo-muted { color: var(--dsw-alias-state-idle-primary); }
 .vpo-publish-root { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; padding: 24px; }
 .vpo-publish-mask { position: absolute; inset: 0; background: var(--dsw-alias-bg-mask-1, rgba(0,0,0,0.42)); backdrop-filter: var(--dsw-mask-blur, blur(4px)); }
-.vpo-publish-dialog { position: relative; z-index: 1; display: flex; flex-direction: column; gap: 14px; width: min(460px, 100%); box-sizing: border-box; padding: 22px 24px 20px; border-radius: var(--dsw-radius-panel, 16px); background: var(--dsw-alias-bg-layer-2, #ffffff); box-shadow: var(--dsw-elevation-prominent, 0 12px 40px rgba(0,0,0,0.24)); color: var(--dsw-alias-label-primary); font-size: 14px; line-height: 1.55; outline: none; }
+.vpo-publish-dialog { position: relative; z-index: 1; display: flex; flex-direction: column; gap: 14px; width: min(560px, 100%); max-height: calc(100vh - 48px); overflow-y: auto; box-sizing: border-box; padding: 22px 24px 20px; border-radius: var(--dsw-radius-panel, 16px); background: var(--dsw-alias-bg-layer-2, #ffffff); box-shadow: var(--dsw-elevation-prominent, 0 12px 40px rgba(0,0,0,0.24)); color: var(--dsw-alias-label-primary); font-size: 14px; line-height: 1.55; outline: none; }
 .vpo-publish-title { margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; }
 .vpo-publish-hint { margin: 0; color: var(--dsw-alias-label-secondary); }
 .vpo-publish-progress { position: relative; height: 4px; overflow: hidden; border-radius: 999px; background: var(--dsw-alias-bg-layer-1, rgba(0,0,0,0.06)); }
@@ -225,6 +287,19 @@ const h = React.createElement
 .vpo-publish-editor { box-sizing: border-box; width: 100%; min-height: 120px; max-height: 260px; resize: vertical; font: inherit; font-size: 14px; line-height: 1.55; color: var(--dsw-alias-label-primary); padding: 10px 12px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; background: var(--dsw-alias-bg-base, transparent); }
 .vpo-publish-editor:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary, #2563eb); outline-offset: 1px; border-color: var(--dsw-alias-brand-primary, #2563eb); }
 .vpo-publish-error { margin: 0; color: var(--dsw-alias-state-error-primary); font-size: 13px; }
+.vpo-publish-success { margin: 0; color: var(--dsw-alias-state-success-primary); font-size: 13px; }
+.vpo-publish-contexts { display: flex; flex-direction: column; gap: 8px; }
+.vpo-publish-contexts-head { display: flex; flex-direction: column; gap: 2px; }
+.vpo-publish-context-list { display: flex; flex-direction: column; gap: 6px; max-height: 156px; overflow: auto; padding: 8px 10px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; background: var(--dsw-alias-bg-base, transparent); }
+.vpo-context-option { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; font-size: 13px; line-height: 1.45; }
+.vpo-context-option input { accent-color: var(--dsw-alias-brand-primary, #2563eb); width: 16px; height: 16px; margin: 1px 0 0; flex: none; }
+.vpo-context-option input:disabled { cursor: not-allowed; }
+.vpo-context-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.vpo-context-title { font-weight: 500; }
+.vpo-context-preview { color: var(--dsw-alias-label-secondary); font-size: 12px; overflow-wrap: anywhere; }
+.vpo-publish-context-error { display: flex; align-items: center; gap: 8px; }
+.vpo-publish-context-actions { display: flex; justify-content: flex-start; }
+.vpo-publish-text-actions { display: flex; justify-content: flex-start; }
 .vpo-publish-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 2px; }
 .vpo-publish-btn { font: inherit; font-size: 13px; line-height: 20px; padding: 6px 14px; border-radius: 8px; cursor: pointer; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: var(--dsw-alias-label-primary); }
 .vpo-publish-btn:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,0.06)); }
@@ -375,16 +450,26 @@ const h = React.createElement
         ),
 
         h('section', { className: 'vpo-card' },
-          field(t('glossary'),
+          h('h3', null, t('promptTitle')),
+          field(t('globalPrompt'),
             h('textarea', {
-              className: 'vpo-textarea', key: key('glossary'), defaultValue: value.glossary ?? '', disabled,
-              onBlur: event => { void commit('glossary', (event.currentTarget as HTMLTextAreaElement).value) },
-            }), t('glossaryHint'), true),
+              id: 'vpo-global-prompt',
+              className: 'vpo-textarea', key: key('globalPrompt'), defaultValue: value.globalPrompt ?? '', disabled,
+              rows: 4,
+              onBlur: event => { void commit('globalPrompt', (event.currentTarget as HTMLTextAreaElement).value) },
+            }), t('globalPromptHint'), true),
           field(t('extraInstructions'),
             h('textarea', {
+              id: 'vpo-extra-instructions',
               className: 'vpo-textarea', key: key('extraInstructions'), defaultValue: value.extraInstructions ?? '', disabled,
               onBlur: event => { void commit('extraInstructions', (event.currentTarget as HTMLTextAreaElement).value) },
-            }), t('extraInstructionsHint'), true)
+            }), t('extraInstructionsHint'), true),
+          field(t('glossary'),
+            h('textarea', {
+              id: 'vpo-glossary',
+              className: 'vpo-textarea', key: key('glossary'), defaultValue: value.glossary ?? '', disabled,
+              onBlur: event => { void commit('glossary', (event.currentTarget as HTMLTextAreaElement).value) },
+            }), t('glossaryHint'), true)
         )
       )
     }
@@ -395,19 +480,81 @@ const h = React.createElement
       return 'publishErrorNoSession'
     }
 
+    function reoptErrorKey(code: ReoptimizeErrorCode): string {
+      switch (code) {
+        case 'invalid': return 'reoptErrorInvalid'
+        case 'disabled': return 'reoptErrorDisabled'
+        case 'no-route': return 'reoptErrorNoRoute'
+        case 'timeout': return 'reoptErrorTimeout'
+        case 'model-error': return 'reoptErrorModel'
+        case 'empty-output': return 'reoptErrorEmptyOutput'
+        case 'too-long': return 'reoptErrorTooLong'
+        case 'fidelity': return 'reoptErrorFidelity'
+        case 'short': return 'reoptErrorShort'
+        case 'network': return 'reoptErrorNetwork'
+        default: return 'reoptErrorModel'
+      }
+    }
+
+    function contextPreview(content: string): string {
+      const compact = content.replace(/\s+/g, ' ').trim()
+      return compact.length > 120 ? `${compact.slice(0, 117)}…` : compact
+    }
+
     function VoicePublishDialog(props: VoicePublishDialogProps): React.ReactElement | null {
       const { t, publish } = props
+      const api = props.contextsApi ?? defaultVoiceContextsApi
       const state = React.useSyncExternalStore(publish.subscribe, publish.getSnapshot, publish.getSnapshot)
       const visible = state.phase !== 'idle' && !state.hidden
       const dialogRef = React.useRef<HTMLDivElement | null>(null)
       const confirmRef = React.useRef<HTMLButtonElement | null>(null)
       const editorRef = React.useRef<HTMLTextAreaElement | null>(null)
       const [editedText, setEditedText] = React.useState('')
+      const [contextMessages, setContextMessages] = React.useState<ConversationContextMessage[]>([])
+      const [contextsStatus, setContextsStatus] = React.useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
+      const [contextsReload, setContextsReload] = React.useState(0)
+      const [selectedContexts, setSelectedContexts] = React.useState<Set<string>>(() => new Set())
+      const [reoptMode, setReoptMode] = React.useState<'direct' | 'context' | null>(null)
+      const [reoptNotice, setReoptNotice] = React.useState<{ ok: boolean; key: string } | null>(null)
+      const reoptAbortRef = React.useRef<AbortController | null>(null)
+      const reoptimizing = reoptMode !== null
 
       React.useEffect(() => {
         if (state.phase !== 'ready') return
         setEditedText(state.text ?? '')
+        setSelectedContexts(new Set())
+        setReoptNotice(null)
       }, [state.phase, state.text])
+
+      React.useEffect(() => {
+        if (!visible || state.phase !== 'ready') return undefined
+        const controller = new AbortController()
+        setContextsStatus('loading')
+        void api.list(state.sessionId, controller.signal).then((result) => {
+          if (controller.signal.aborted) return
+          if (result.ok) {
+            setContextMessages(result.messages)
+            setSelectedContexts((previous) => {
+              const available = new Set(result.messages.map(message => message.id))
+              return new Set([...previous].filter(id => available.has(id)))
+            })
+            setContextsStatus('ready')
+          } else {
+            setContextMessages([])
+            setContextsStatus('error')
+          }
+        })
+        return () => controller.abort()
+      }, [visible, state.phase, state.sessionId, api, contextsReload])
+
+      React.useEffect(() => {
+        if (visible && state.phase === 'ready') return
+        reoptAbortRef.current?.abort()
+        reoptAbortRef.current = null
+        setReoptMode(null)
+      }, [visible, state.phase])
+
+      React.useEffect(() => () => { reoptAbortRef.current?.abort() }, [])
 
       React.useEffect(() => {
         if (!visible) return undefined
@@ -415,11 +562,11 @@ const h = React.createElement
           if (event.key !== 'Escape') return
           event.preventDefault()
           event.stopPropagation()
-          publish.dismiss()
+          publish.dismiss(state.phase === 'ready' ? editedText : undefined)
         }
         document.addEventListener('keydown', onKeyDown, true)
         return () => document.removeEventListener('keydown', onKeyDown, true)
-      }, [visible, publish])
+      }, [visible, publish, state.phase, editedText])
 
       React.useEffect(() => {
         if (!visible) return undefined
@@ -440,15 +587,75 @@ const h = React.createElement
       const title = state.phase === 'ready' ? t('publishReadyTitle') : t('publishWorkingTitle')
       const errorKey = state.error === undefined ? null : publishErrorKey(state.error)
       const canConfirm = editedText.trim() !== ''
+      const selectedMessages = contextMessages
+        .filter(message => selectedContexts.has(message.id))
+        .sort((left, right) => left.seq - right.seq)
+      const canReoptimizeDirect = canConfirm && !reoptimizing
+      const canReoptimize = contextsStatus === 'ready'
+        && selectedMessages.length > 0
+        && canConfirm
+        && !reoptimizing
+      const runReoptimize = (mode: 'direct' | 'context'): void => {
+        if (!canConfirm || reoptimizing) return
+        const messages = mode === 'context'
+          ? selectedMessages.map(message => ({ role: message.role, text: message.text }))
+          : []
+        if (mode === 'context' && messages.length === 0) return
+        reoptAbortRef.current?.abort()
+        const controller = new AbortController()
+        reoptAbortRef.current = controller
+        setReoptMode(mode)
+        setReoptNotice(null)
+        void api.reoptimize({ text: editedText, messages }, controller.signal)
+          .then((result) => {
+            if (controller.signal.aborted || reoptAbortRef.current !== controller) return
+            if (result.ok) {
+              setEditedText(result.text)
+              setReoptNotice({ ok: true, key: 'publishReoptimizeDone' })
+            } else {
+              setReoptNotice({ ok: false, key: reoptErrorKey(result.code) })
+            }
+          })
+          .catch(() => {
+            if (controller.signal.aborted || reoptAbortRef.current !== controller) return
+            setReoptNotice({ ok: false, key: 'reoptErrorNetwork' })
+          })
+          .finally(() => {
+            if (reoptAbortRef.current !== controller) return
+            reoptAbortRef.current = null
+            setReoptMode(null)
+          })
+      }
       const onDialogKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
+        if (event.key === 'Enter' && state.phase === 'ready' && !event.shiftKey
+          && !event.nativeEvent.isComposing && !event.altKey) {
+          const target = event.target as HTMLElement | null
+          const interactive = target !== null && (
+            target.tagName === 'TEXTAREA'
+            || target.tagName === 'INPUT'
+            || target.tagName === 'BUTTON'
+            || target.isContentEditable
+          )
+          if (!interactive) {
+            event.preventDefault()
+            if (!event.repeat && canConfirm && !reoptimizing) publish.confirm(editedText)
+            return
+          }
+        }
         if (event.key !== 'Tab') return
-        const focusable = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('button:not([disabled]), textarea:not([disabled])'))
+        const focusable = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('button:not([disabled]), textarea:not([disabled]), input:not([disabled])'))
         if (focusable.length === 0) {
           event.preventDefault()
           return
         }
         const first = focusable[0]
         const last = focusable[focusable.length - 1]
+        if (!focusable.includes(document.activeElement as HTMLElement)) {
+          event.preventDefault()
+          if (event.shiftKey) last.focus()
+          else first.focus()
+          return
+        }
         if (event.shiftKey && document.activeElement === first) {
           event.preventDefault()
           last.focus()
@@ -456,6 +663,48 @@ const h = React.createElement
           event.preventDefault()
           first.focus()
         }
+      }
+
+      let contextsNode: React.ReactNode
+      if (contextsStatus === 'loading' || contextsStatus === 'idle') {
+        contextsNode = h('p', { className: 'vpo-publish-hint' }, t('publishContextsLoading'))
+      } else if (contextsStatus === 'error') {
+        contextsNode = h('div', { className: 'vpo-publish-context-error' },
+          h('span', { className: 'vpo-publish-error' }, t('publishContextsFailed')),
+          h('button', {
+            type: 'button',
+            className: 'vpo-publish-btn',
+            onClick: () => setContextsReload(value => value + 1),
+          }, t('publishContextsRetry')),
+        )
+      } else if (contextMessages.length === 0) {
+        contextsNode = h('p', { className: 'vpo-publish-hint' }, t('publishContextsEmpty'))
+      } else {
+        contextsNode = h('div', {
+          className: 'vpo-publish-context-list',
+          role: 'group',
+          'aria-label': t('publishContextsTitle'),
+        }, [...contextMessages].reverse().map(message => h('label', { className: 'vpo-context-option', key: message.id },
+          h('input', {
+            type: 'checkbox',
+            checked: selectedContexts.has(message.id),
+            disabled: reoptimizing,
+            onChange: (event: React.ChangeEvent<HTMLInputElement>) => {
+              const checked = event.currentTarget.checked
+              setSelectedContexts((previous) => {
+                const next = new Set(previous)
+                if (checked) next.add(message.id)
+                else next.delete(message.id)
+                return next
+              })
+              setReoptNotice(null)
+            },
+          }),
+          h('span', { className: 'vpo-context-text' },
+            h('span', { className: 'vpo-context-title' }, t(message.role === 'user' ? 'publishContextRoleUser' : 'publishContextRoleAssistant')),
+            h('span', { className: 'vpo-context-preview' }, contextPreview(message.text)),
+          ),
+        )))
       }
 
       return createPortal(
@@ -481,26 +730,74 @@ const h = React.createElement
                   'aria-label': t('publishEditLabel'),
                   value: editedText,
                   rows: 5,
-                  onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => setEditedText(event.currentTarget.value),
+                  disabled: reoptimizing,
+                  onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => {
+                    setEditedText(event.currentTarget.value)
+                    setReoptNotice(null)
+                  },
                   onKeyDown: (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-                    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+                    if (event.key !== 'Enter') return
+                    if (event.nativeEvent.isComposing || event.keyCode === 229) return
+                    if (event.shiftKey) return
+                    if (event.altKey || (event.ctrlKey && event.metaKey)) {
                       event.preventDefault()
-                      if (canConfirm) publish.confirm(editedText)
+                      return
                     }
+                    event.preventDefault()
+                    if (event.repeat) return
+                    if (canConfirm && !reoptimizing) publish.confirm(editedText)
                   },
                 }),
                 errorKey ? h('p', { className: 'vpo-publish-error', role: 'alert' }, t(errorKey)) : null,
+                h('div', { className: 'vpo-publish-text-actions' },
+                  h('button', {
+                    type: 'button',
+                    className: 'vpo-publish-btn',
+                    disabled: !canReoptimizeDirect,
+                    onClick: () => runReoptimize('direct'),
+                  }, t(reoptMode === 'direct' ? 'publishReoptimizing' : 'publishReoptimizeDirect')),
+                ),
+                reoptimizing
+                  ? h('div', {
+                    className: 'vpo-publish-progress',
+                    role: 'progressbar',
+                    'aria-label': t('publishReoptimizing'),
+                  })
+                  : null,
+                reoptNotice
+                  ? h('p', {
+                    className: reoptNotice.ok ? 'vpo-publish-success' : 'vpo-publish-error',
+                    role: reoptNotice.ok ? 'status' : 'alert',
+                  }, t(reoptNotice.key))
+                  : null,
+                h('div', { className: 'vpo-publish-contexts' },
+                  h('div', { className: 'vpo-publish-contexts-head' },
+                    h('span', { className: 'vpo-label' }, t('publishContextsTitle')),
+                    h('span', { className: 'vpo-hint' }, t('publishContextsHint')),
+                  ),
+                  contextsNode,
+                  contextsStatus === 'ready' && contextMessages.length > 0
+                    ? h('div', { className: 'vpo-publish-context-actions' },
+                      h('button', {
+                        type: 'button',
+                        className: 'vpo-publish-btn',
+                        disabled: !canReoptimize,
+                        onClick: () => runReoptimize('context'),
+                      }, t(reoptMode === 'context' ? 'publishReoptimizing' : 'publishReoptimize')),
+                    )
+                    : null,
+                ),
                 h('div', { className: 'vpo-publish-actions' },
                   h('button', {
                     type: 'button',
                     className: 'vpo-publish-btn',
-                    onClick: () => publish.dismiss(),
+                    onClick: () => publish.dismiss(editedText),
                   }, t('publishLater')),
                   h('button', {
                     ref: confirmRef,
                     type: 'button',
                     className: 'vpo-publish-btn vpo-publish-btn-primary',
-                    disabled: !canConfirm,
+                    disabled: !canConfirm || reoptimizing,
                     onClick: () => publish.confirm(editedText),
                   }, t('publishConfirm')),
                 ),
@@ -553,21 +850,34 @@ const h = React.createElement
             const speech = (get('remote:speech') ?? scope.remote?.speech) as SpeechRemoteLike | undefined
             const { sessions, conversation, slots } = scope
             if (!speech || typeof speech.transcribe !== 'function' || !sessions || !conversation || !slots) return
+            const currentSessionId = (): string | undefined => {
+              try {
+                const binding = scope.uiSession?.adapter?.current?.getSnapshot?.()
+                const id = binding?.props?.sessionId
+                return typeof id === 'string' ? id : undefined
+              } catch {
+                return undefined
+              }
+            }
+            const contextsApi = createVoiceContextsApi({ sessions, currentSessionId })
+            const shouldTrack = async (request: unknown): Promise<boolean> => {
+              const status = await contextsApi.status()
+              if (status === undefined) return true
+              if (!status.enabled) return false
+              if (request !== null && typeof request === 'object') {
+                const providerId = (request as { providerId?: unknown }).providerId
+                if (typeof providerId === 'string' && providerId !== status.providerId) return false
+              }
+              return true
+            }
             let bridge: PublishBridge
             try {
               bridge = createPublishBridge({
                 speech,
                 sessions,
                 conversation,
-                currentSessionId: () => {
-                  try {
-                    const binding = scope.uiSession?.adapter?.current?.getSnapshot?.()
-                    const id = binding?.props?.sessionId
-                    return typeof id === 'string' ? id : undefined
-                  } catch {
-                    return undefined
-                  }
-                },
+                currentSessionId,
+                shouldTrack,
               })
             } catch (error) {
               console.warn('[voice-prompt-optimizer] publish bridge unavailable:', error)
@@ -579,7 +889,7 @@ const h = React.createElement
               id: 'voice-prompt-optimizer-publish',
               order: 80,
               locale: NS,
-              inject: () => ({ publish: bridge.controller }),
+              inject: () => ({ publish: bridge.controller, contextsApi }),
             }, VoicePublishDialog))
           })
         }

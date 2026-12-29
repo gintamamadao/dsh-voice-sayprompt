@@ -16,6 +16,7 @@ export interface VoiceConfig {
   minChars: number
   maxOutputChars: number
   extraInstructions: string
+  globalPrompt: string
   glossary: string
   fidelityCheck: boolean
 }
@@ -35,6 +36,7 @@ export const DEFAULT_CONFIG: Readonly<VoiceConfig> = Object.freeze({
   minChars: 4,
   maxOutputChars: 8000,
   extraInstructions: '',
+  globalPrompt: '',
   glossary: '',
   fidelityCheck: true,
 })
@@ -83,6 +85,7 @@ export const Config = z.object({
   minChars: z.natural().max(200).default(4).volatile(),
   maxOutputChars: z.natural().min(50).max(30000).default(8000).volatile(),
   extraInstructions: z.string().default('').volatile(),
+  globalPrompt: z.string().default('').volatile(),
   glossary: z.string().default('').volatile(),
   fidelityCheck: z.boolean().default(true).volatile(),
 })
@@ -103,6 +106,7 @@ export function normalizeConfig(raw: unknown): VoiceConfig {
 
   const requestedStyle = text(value('style')).toLowerCase()
   const extraInstructions = value('extraInstructions')
+  const globalPrompt = value('globalPrompt')
 
   return {
     enabled: value('enabled') === undefined ? DEFAULT_CONFIG.enabled : value('enabled') !== false,
@@ -117,6 +121,9 @@ export function normalizeConfig(raw: unknown): VoiceConfig {
     maxOutputChars: boundedInteger(value('maxOutputChars'), DEFAULT_CONFIG.maxOutputChars, 50, 30000),
     extraInstructions: typeof extraInstructions === 'string'
       ? extraInstructions.slice(0, 4000)
+      : '',
+    globalPrompt: typeof globalPrompt === 'string'
+      ? globalPrompt.slice(0, 4000)
       : '',
     glossary: text(value('glossary')).slice(0, 4000),
     fidelityCheck: value('fidelityCheck') !== false,

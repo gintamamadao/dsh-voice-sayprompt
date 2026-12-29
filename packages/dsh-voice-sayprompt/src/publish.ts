@@ -19,7 +19,10 @@ export type PublishError = 'no-session' | 'session-changed' | 'send-failed'
 export interface PublishState {
   phase: PublishPhase
   hidden: boolean
+  /** Text shown in the dialog: the complete draft when available, otherwise just the transcript. */
   text?: string
+  /** True when `text` is the complete composer draft, so edits replace the whole draft. */
+  fullDraft?: boolean
   sessionId?: string
   error?: PublishError
 }
@@ -34,8 +37,13 @@ export interface PublishController {
    * is preserved.
    */
   confirm(editedText?: string): void
-  /** Hide the popup for this transcription; the draft and official toolbar remain. */
-  dismiss(): void
+  /**
+   * Hide the popup for this transcription; the draft and official toolbar remain.
+   * @param editedText - when supplied in the ready state, write this edit back
+   * to the composer draft (without submitting) before hiding. Surrounding draft
+   * text is preserved; blank text or an unchanged draft leaves it untouched.
+   */
+  dismiss(editedText?: string): void
 }
 
 interface RemoteSuccess {
@@ -69,6 +77,8 @@ export interface PublishBridgeOptions {
   sessions: { scope(sessionId: string): unknown }
   conversation: { input: { for(sessionScope: unknown): SessionInputLike } }
   currentSessionId: () => string | undefined
+  /** Decide whether this transcription should own the SayPrompt popup. */
+  shouldTrack?: (request: unknown) => boolean | Promise<boolean>
   schedule?: (callback: () => void, delayMs: number) => unknown
   cancelSchedule?: (handle: unknown) => void
 }
@@ -110,6 +120,17 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
     cancelSchedule(handle)
   }
 
+  const readDraft = (sessionId: string | undefined): string | undefined => {
+    if (sessionId === undefined) return undefined
+    try {
+      const sessionScope = sessions.scope(sessionId)
+      if (sessionScope === undefined) return undefined
+      return conversation.input.for(sessionScope).state.getSnapshot().draft
+    } catch {
+      return undefined
+    }
+  }
+
   const originalMethod = speech.transcribe
   const originalDescriptor = Object.getOwnPropertyDescriptor(speech, 'transcribe')
   const originalTranscribe = originalMethod.bind(speech)
@@ -118,6 +139,26 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
     if (disposed) return originalTranscribe(request, signal)
     const run = ++generation
     cancelScheduled()
+    const passThrough = (): Promise<SpeechTranscribeResult> => {
+      if (run === generation && signal.aborted) publish({ phase: 'idle', hidden: false })
+      return originalTranscribe(request, signal)
+    }
+    if (signal.aborted) return passThrough()
+    if (options.shouldTrack !== undefined) {
+      let track = true
+      try {
+        track = await options.shouldTrack(request)
+      } catch {
+        track = true
+      }
+      if (disposed) return originalTranscribe(request, signal)
+      if (run !== generation) return originalTranscribe(request, signal)
+      if (signal.aborted) return passThrough()
+      if (!track) {
+        publish({ phase: 'idle', hidden: false })
+        return originalTranscribe(request, signal)
+      }
+    }
     const sessionId = currentSessionId()
     publish({ phase: 'transcribing', hidden: false, sessionId })
     try {
@@ -132,11 +173,17 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
             hasScheduled = false
             scheduled = undefined
             if (run !== generation || disposed) return
+            const readySessionId = sessionId ?? currentSessionId()
+            const draft = readDraft(readySessionId)
+            const sanitized = text.replace(/[\uE100-\uE11D\uFFFC]/gu, '')
+            const showsFullDraft = draft !== undefined
+              && (draft.includes(text) || (sanitized !== '' && draft.includes(sanitized)))
             publish({
               phase: 'ready',
               hidden: state.hidden,
-              text,
-              sessionId: sessionId ?? currentSessionId(),
+              text: showsFullDraft ? draft : text,
+              ...(showsFullDraft ? { fullDraft: true } : {}),
+              sessionId: readySessionId,
             })
           }, 0)
           hasScheduled = true
@@ -193,15 +240,20 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
       try {
         const input = conversation.input.for(sessionScope)
         const draft = input.state.getSnapshot().draft
-        // Normally the official Voice input already inserted `state.text`.
-        // Replace exactly that occurrence with the popup's edited text so any
-        // surrounding pre-existing draft content survives; if the official
-        // insertion never happened (empty or unrelated draft), use the edited
-        // text as the whole draft instead of submitting unrelated content.
-        const at = draft.indexOf(state.text)
-        const nextDraft = at >= 0
-          ? draft.slice(0, at) + target + draft.slice(at + state.text.length)
-          : target
+        let nextDraft: string
+        if (state.fullDraft === true) {
+          // The dialog showed the complete draft (pre-existing text plus the
+          // voice transcript), so the edited text is the complete draft.
+          nextDraft = target
+        } else {
+          // Fallback when the draft could not be read or insertion already
+          // changed it: replace exactly the inserted transcript occurrence,
+          // or use the edited text as the whole draft when it is absent.
+          const at = draft.indexOf(state.text)
+          nextDraft = at >= 0
+            ? draft.slice(0, at) + target + draft.slice(at + state.text.length)
+            : target
+        }
         if (nextDraft !== draft) input.setDraft(nextDraft)
         input.submit()
         publish({ phase: 'idle', hidden: false })
@@ -209,8 +261,38 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
         publish({ ...state, error: 'send-failed' })
       }
     },
-    dismiss(): void {
+    dismiss(editedText?: string): void {
       if (state.phase === 'idle') return
+      if (state.phase === 'ready'
+        && typeof editedText === 'string'
+        && typeof state.text === 'string'
+        && state.text !== ''
+        && editedText.trim() !== ''
+        && editedText !== state.text) {
+        const current = currentSessionId()
+        const sessionId = state.sessionId ?? current
+        if (sessionId !== undefined && current === sessionId) {
+          try {
+            const sessionScope = sessions.scope(sessionId)
+            if (sessionScope !== undefined) {
+              const input = conversation.input.for(sessionScope)
+              const draft = input.state.getSnapshot().draft
+              let nextDraft: string
+              if (state.fullDraft === true) {
+                nextDraft = editedText
+              } else {
+                const at = draft.indexOf(state.text)
+                nextDraft = at >= 0
+                  ? draft.slice(0, at) + editedText + draft.slice(at + state.text.length)
+                  : editedText
+              }
+              if (nextDraft !== draft) input.setDraft(nextDraft)
+            }
+          } catch {
+            // Keeping the edit is best-effort here; dismissing must still close the dialog.
+          }
+        }
+      }
       publish({ ...state, hidden: true, error: undefined })
     },
   }
