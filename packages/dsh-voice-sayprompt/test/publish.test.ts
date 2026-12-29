@@ -42,11 +42,22 @@ function deferred<T>() {
 function makeHarness(initialDraft = '你好', options: Record<string, unknown> = {}) {
   let draft = initialDraft
   const calls: string[] = []
+  const draftListeners = new Set<() => void>()
+  const notifyDraft = (): void => {
+    for (const listener of [...draftListeners]) listener()
+  }
   const input: SessionInputLike = {
-    state: { getSnapshot: () => ({ draft }) },
+    state: {
+      getSnapshot: () => ({ draft }),
+      subscribe(listener: () => void) {
+        draftListeners.add(listener)
+        return () => { draftListeners.delete(listener) }
+      },
+    },
     setDraft(text: string) {
       calls.push(`setDraft:${text}`)
       draft = text
+      notifyDraft()
     },
     submit() {
       calls.push('submit')
@@ -87,7 +98,7 @@ function makeHarness(initialDraft = '你好', options: Record<string, unknown> =
     setCurrent(value: string) { current = value },
     setResult(result: SpeechTranscribeResult) { nextResult = result },
     setImpl(impl: ((request: unknown, signal: AbortSignal) => Promise<SpeechTranscribeResult>) | undefined) { nextImpl = impl },
-    setDraft(value: string) { draft = value },
+    setDraft(value: string) { draft = value; notifyDraft() },
   }
 }
 
@@ -348,6 +359,65 @@ describe('createPublishBridge', () => {
     h.bridge.controller.dismiss('编辑后的文本')
     expect(h.calls).toEqual([])
     expect(h.bridge.controller.getSnapshot()).toMatchObject({ phase: 'ready', hidden: true })
+  })
+
+  it('reads and syncs the composer draft in full-draft and fallback modes without submitting', async () => {
+    const full = makeHarness('前缀：')
+    const pending = full.speech.transcribe({}, new AbortController().signal)
+    full.setResult({ ok: true, value: { text: '优化后的文本' } })
+    await pending
+    full.setDraft('前缀：优化后的文本（完）')
+    full.scheduler.runAll()
+    expect(full.bridge.controller.getSnapshot()).toMatchObject({ phase: 'ready', fullDraft: true })
+    full.calls.length = 0
+    full.bridge.controller.syncDraft('前缀：编辑后的文本（完）')
+    expect(full.calls).toEqual(['setDraft:前缀：编辑后的文本（完）'])
+    expect(full.input.state.getSnapshot().draft).toBe('前缀：编辑后的文本（完）')
+    expect(full.bridge.controller.getSnapshot()).toMatchObject({ phase: 'ready', hidden: false })
+
+    const fallback = makeHarness('其他内容')
+    await flushReady(fallback, '优化后的文本')
+    expect(fallback.bridge.controller.getSnapshot()).toMatchObject({ phase: 'ready', text: '优化后的文本' })
+    expect(fallback.bridge.controller.getSnapshot().fullDraft).toBeUndefined()
+    fallback.setDraft('前缀：优化后的文本（完）')
+    fallback.calls.length = 0
+    fallback.bridge.controller.syncDraft('编辑后的文本')
+    expect(fallback.calls).toEqual(['setDraft:前缀：编辑后的文本（完）'])
+    // The transcript occurrence is gone and the fallback sync is skipped.
+    fallback.setDraft('完全不同的草稿')
+    fallback.calls.length = 0
+    fallback.bridge.controller.syncDraft('不写入')
+    expect(fallback.calls).toEqual([])
+  })
+
+  it('does not sync or subscribe to the draft after a session switch or while not ready', async () => {
+    const h = makeHarness('优化后的文本')
+    const early = h.bridge.controller.subscribeDraft(() => {})
+    h.bridge.controller.syncDraft('尚未完成')
+    expect(h.calls).toEqual([])
+    early()
+
+    await flushReady(h, '优化后的文本')
+    h.setCurrent('s2')
+    const seen: Array<string | undefined> = []
+    const unsubscribe = h.bridge.controller.subscribeDraft((draft) => seen.push(draft))
+    h.setDraft('切到其他会话后的草稿')
+    h.bridge.controller.syncDraft('不应写入')
+    expect(h.calls).toEqual([])
+    expect(seen).toEqual([])
+    unsubscribe()
+  })
+
+  it('notifies draft subscribers for the ready session and stops after unsubscribe', async () => {
+    const h = makeHarness('优化后的文本')
+    await flushReady(h, '优化后的文本')
+    const seen: Array<string | undefined> = []
+    const unsubscribe = h.bridge.controller.subscribeDraft((draft) => seen.push(draft))
+    h.setDraft('官方输入框的新草稿')
+    expect(seen).toEqual(['官方输入框的新草稿'])
+    unsubscribe()
+    h.setDraft('再次修改')
+    expect(seen).toEqual(['官方输入框的新草稿'])
   })
 
   it('ignores an older transcription when a newer one starts', async () => {

@@ -51,9 +51,18 @@ function loadRegistration() {
 function makeController(initial: PublishState) {
   let state = initial
   const listeners = new Set<() => void>()
+  const draftListeners = new Set<(draft: string | undefined) => void>()
   const controller = {
     confirm: vi.fn(),
     dismiss: vi.fn(),
+    syncDraft: vi.fn(),
+    subscribeDraft(listener: (draft: string | undefined) => void) {
+      draftListeners.add(listener)
+      return () => { draftListeners.delete(listener) }
+    },
+    emitDraft(draft: string | undefined) {
+      for (const listener of [...draftListeners]) listener(draft)
+    },
     getSnapshot: () => state,
     subscribe(listener: () => void) {
       listeners.add(listener)
@@ -63,7 +72,7 @@ function makeController(initial: PublishState) {
       state = next
       for (const listener of [...listeners]) listener()
     },
-  } satisfies PublishController & { set(next: PublishState): void }
+  } satisfies PublishController & { set(next: PublishState): void; emitDraft(draft: string | undefined): void }
   return controller
 }
 
@@ -125,12 +134,13 @@ describe('publish dialog UI', () => {
     const dialog = document.querySelector<HTMLDivElement>('.vpo-publish-dialog')
     expect(dialog).not.toBeNull()
     expect(dialog!.getAttribute('role')).toBe('dialog')
-    expect(dialog!.getAttribute('aria-modal')).toBe('true')
+    expect(dialog!.getAttribute('aria-modal')).toBeNull()
+    expect(document.querySelector('.vpo-publish-mask')).toBeNull()
     expect(dialog!.getAttribute('aria-label')).toBe('publishWorkingTitle')
     expect(dialog!.querySelector('.vpo-publish-title')!.textContent).toBe('publishWorkingTitle')
     expect(dialog!.textContent).toContain('publishWorkingHint')
     expect(dialog!.querySelector('[role="progressbar"]')).not.toBeNull()
-    expect(document.activeElement).toBe(dialog)
+    expect(document.activeElement).not.toBe(dialog)
 
     const hide = Array.from(dialog!.querySelectorAll<HTMLButtonElement>('button'))
       .find((button) => button.textContent === 'publishHide')
@@ -193,6 +203,8 @@ describe('publish dialog UI', () => {
     const controller = makeController({ phase: 'ready', hidden: false, sessionId: 's1', text: '原文' })
     await render(overlay.component, { t: (key: string) => key, publish: controller })
     const editor = document.querySelector<HTMLTextAreaElement>('textarea.vpo-publish-editor')!
+    expect(document.querySelector('.vpo-publish-mask')).toBeNull()
+    expect(editor.closest('[role="dialog"]')!.getAttribute('aria-modal')).toBeNull()
     const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
     await act(async () => {
       setValue.call(editor, '键盘发送的内容')
@@ -255,9 +267,178 @@ describe('publish dialog UI', () => {
     expect(controller.confirm).not.toHaveBeenCalled()
 
     await act(async () => {
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     })
     expect(controller.dismiss).toHaveBeenLastCalledWith('编辑后的内容')
+  })
+
+  it('the official composer/input remains interactive: non-modal root and no Tab trap', async () => {
+    const { overlay } = loadRegistration()
+    const controller = makeController({ phase: 'ready', hidden: false, sessionId: 's1', text: '原文' })
+    await render(overlay.component, { t: (key: string) => key, publish: controller })
+    const root = document.querySelector<HTMLDivElement>('.vpo-publish-root')!
+    expect(root).not.toBeNull()
+    const style = document.querySelector('style')!.textContent ?? ''
+    expect(style).toContain('.vpo-publish-root { position: fixed; inset: 0; z-index: 1000; pointer-events: none; }')
+    expect(style).toContain('pointer-events: auto;')
+    expect(style).not.toContain('.vpo-publish-mask')
+
+    const confirm = Array.from(document.querySelectorAll<HTMLButtonElement>('button'))
+      .find((button) => button.textContent === 'publishConfirm')!
+    confirm.focus()
+    await act(async () => {
+      confirm.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+    })
+    expect(document.activeElement).toBe(confirm)
+
+    const outside = document.createElement('input')
+    document.body.appendChild(outside)
+    await act(async () => {
+      outside.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    expect(controller.dismiss).not.toHaveBeenCalled()
+    const dialog = document.querySelector<HTMLDivElement>('.vpo-publish-dialog')!
+    await act(async () => {
+      dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    expect(controller.dismiss).toHaveBeenCalledTimes(1)
+  })
+
+  it('writes the edited text back to the composer draft when the editor loses focus', async () => {
+    const { overlay } = loadRegistration()
+    const controller = makeController({ phase: 'ready', hidden: false, sessionId: 's1', text: '原文' })
+    await render(overlay.component, { t: (key: string) => key, publish: controller })
+    const editor = document.querySelector<HTMLTextAreaElement>('textarea.vpo-publish-editor')!
+    const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+    await act(async () => {
+      setValue.call(editor, '失焦同步的内容')
+      editor.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      editor.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    })
+    expect(controller.syncDraft).toHaveBeenCalledWith('失焦同步的内容')
+    expect(controller.confirm).not.toHaveBeenCalled()
+  })
+
+  it('keeps the action buttons in a fixed footer outside the scrollable body', async () => {
+    const { overlay } = loadRegistration()
+    const controller = makeController({ phase: 'ready', hidden: false, sessionId: 's1', text: '原文', fullDraft: true })
+    const api = {
+      list: vi.fn(async () => ({
+        ok: true as const,
+        messages: [{ id: 'msg-1', seq: 1, role: 'user' as const, text: '历史消息', time: 101 }],
+      })),
+      reoptimize: vi.fn(),
+    }
+    await render(overlay.component, { t: (key: string) => key, publish: controller, contextsApi: api })
+    await flush()
+    const dialog = document.querySelector<HTMLDivElement>('.vpo-publish-dialog')!
+    const body = dialog.querySelector<HTMLDivElement>('.vpo-publish-body')!
+    const actions = dialog.querySelector<HTMLDivElement>('.vpo-publish-actions')!
+    expect(body).not.toBeNull()
+    expect(actions).not.toBeNull()
+    expect(body.contains(actions)).toBe(false)
+    expect(actions.parentElement).toBe(dialog)
+    expect(body.contains(dialog.querySelector('textarea.vpo-publish-editor'))).toBe(true)
+    expect(body.contains(dialog.querySelector('.vpo-publish-context-list'))).toBe(true)
+    const confirm = Array.from(actions.querySelectorAll<HTMLButtonElement>('button'))
+      .find((button) => button.textContent === 'publishConfirm')
+    const later = Array.from(actions.querySelectorAll<HTMLButtonElement>('button'))
+      .find((button) => button.textContent === 'publishLater')
+    expect(confirm).toBeDefined()
+    expect(later).toBeDefined()
+
+    const style = document.querySelector('style')!.textContent ?? ''
+    expect(style).toContain('.vpo-publish-dialog { position: absolute; top: 64px; right: 16px; z-index: 1; display: flex; flex-direction: column;')
+    expect(style).toContain('overflow: hidden;')
+    expect(style).toContain('.vpo-publish-body { display: flex; flex-direction: column; gap: 12px; min-height: 0; flex: 0 1 auto; overflow-y: auto;')
+    expect(style).toContain('.vpo-publish-actions { display: flex; flex: none; justify-content: flex-end;')
+    expect(style).toContain('.vpo-publish-context-list { display: flex; flex-direction: column; gap: 4px; max-height: 88px;')
+    expect(style).toContain('min-height: 96px; max-height: 200px;')
+  })
+
+  it('keeps the hide action in the fixed footer while transcribing', async () => {
+    const { overlay } = loadRegistration()
+    const controller = makeController({ phase: 'transcribing', hidden: false, sessionId: 's1' })
+    await render(overlay.component, { t: (key: string) => key, publish: controller })
+    const dialog = document.querySelector<HTMLDivElement>('.vpo-publish-dialog')!
+    const body = dialog.querySelector<HTMLDivElement>('.vpo-publish-body')!
+    const actions = dialog.querySelector<HTMLDivElement>('.vpo-publish-actions')!
+    expect(actions.parentElement).toBe(dialog)
+    expect(body.contains(actions)).toBe(false)
+    expect(body.querySelector('[role="progressbar"]')).not.toBeNull()
+    expect(actions.textContent).toContain('publishHide')
+  })
+
+  it('anchors the panel above the official composer card and follows its height', async () => {
+    const { overlay } = loadRegistration()
+    const composer = document.createElement('div')
+    composer.setAttribute('data-composer-card', '')
+    composer.setAttribute('data-composer-session', 's1')
+    document.body.appendChild(composer)
+    let top = 620
+    composer.getBoundingClientRect = () => ({
+      x: 300, y: top, top, left: 300, right: 900, bottom: top + 120,
+      width: 600, height: 120, toJSON: () => ({}),
+    }) as DOMRect
+    const controller = makeController({ phase: 'ready', hidden: false, sessionId: 's1', text: '原文', fullDraft: true })
+    await render(overlay.component, { t: (key: string) => key, publish: controller })
+    const dialog = document.querySelector<HTMLDivElement>('.vpo-publish-dialog')!
+    const viewport = window.innerHeight
+    expect(dialog.style.top).toBe('auto')
+    expect(dialog.style.bottom).toBe(`${viewport - 620 + 12}px`)
+    expect(dialog.style.maxHeight).toBe(`${620 - 12 - 64}px`)
+
+    top = 500
+    await act(async () => { window.dispatchEvent(new Event('resize')) })
+    expect(dialog.style.bottom).toBe(`${viewport - 500 + 12}px`)
+    expect(dialog.style.maxHeight).toBe(`${500 - 12 - 64}px`)
+
+    top = 200
+    await act(async () => { window.dispatchEvent(new Event('resize')) })
+    expect(dialog.style.bottom).toBe(`${viewport - 200 + 12}px`)
+    expect(dialog.style.maxHeight).toBe(`${200 - 12 - 16}px`)
+
+    composer.remove()
+    await act(async () => { window.dispatchEvent(new Event('resize')) })
+    expect(dialog.style.bottom).toBe('')
+    expect(dialog.style.maxHeight).toBe('')
+    expect(dialog.style.top).toBe('')
+  })
+
+  it('reflects official composer draft changes unless the editor is focused', async () => {
+    const { overlay } = loadRegistration()
+    const controller = makeController({ phase: 'ready', hidden: false, sessionId: 's1', text: '原文', fullDraft: true })
+    await render(overlay.component, { t: (key: string) => key, publish: controller })
+    const editor = document.querySelector<HTMLTextAreaElement>('textarea.vpo-publish-editor')!
+    expect(document.activeElement).toBe(editor)
+    await act(async () => { controller.emitDraft('浮层聚焦时的外部变化') })
+    expect(editor.value).toBe('原文')
+    await act(async () => { editor.blur() })
+    expect(controller.syncDraft).toHaveBeenCalledWith('原文')
+    await act(async () => { controller.emitDraft('官方输入框的新草稿') })
+    expect(editor.value).toBe('官方输入框的新草稿')
+  })
+
+  it('leaves the transcript-only fallback unchanged when the official draft gains other text', async () => {
+    const { overlay } = loadRegistration()
+    const controller = makeController({ phase: 'ready', hidden: false, sessionId: 's1', text: '优化后的文本' })
+    await render(overlay.component, { t: (key: string) => key, publish: controller })
+    const editor = document.querySelector<HTMLTextAreaElement>('textarea.vpo-publish-editor')!
+    await act(async () => { editor.blur() })
+    await act(async () => { controller.emitDraft('前缀：优化后的文本（完）') })
+    expect(editor.value).toBe('优化后的文本')
+  })
+
+  it('dismisses the overlay when the official composer draft becomes empty', async () => {
+    const { overlay } = loadRegistration()
+    const controller = makeController({ phase: 'ready', hidden: false, sessionId: 's1', text: '原文' })
+    await render(overlay.component, { t: (key: string) => key, publish: controller })
+    const editor = document.querySelector<HTMLTextAreaElement>('textarea.vpo-publish-editor')!
+    await act(async () => { editor.blur() })
+    await act(async () => { controller.emitDraft('') })
+    expect(controller.dismiss).toHaveBeenCalled()
   })
 
   it('shows action errors as localized alert text', async () => {
@@ -287,7 +468,7 @@ describe('publish dialog UI', () => {
     })
     expect(document.querySelector('.vpo-publish-root')).not.toBeNull()
     await act(async () => {
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      document.querySelector('.vpo-publish-dialog')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     })
     expect(controller.dismiss).toHaveBeenCalledTimes(1)
 

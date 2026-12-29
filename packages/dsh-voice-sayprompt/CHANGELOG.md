@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0 — 2026-12-29
+
+- Change the completed-transcription dialog from a full-screen modal into a non-blocking floating panel anchored to the top-right corner. There is no backdrop/mask and the rest of the page stays clickable, so the official composer, microphone, attachments, references, and commands remain usable while the panel is open; the Tab focus trap is removed and the transcribing state no longer steals focus.
+- Sync the panel textarea with the official composer draft in both directions: edits write back to the draft on blur without submitting or closing, external draft changes update the panel unless its textarea is focused, and an empty official draft (for example after the official send) closes the panel.
+- Continue recording directly through the official microphone while the panel is open; new transcripts merge into the official draft and the panel shows the updated combined text once ready.
+- Keep the panel above the official composer card by measuring `[data-composer-card]` (preferring the entry matching `data-composer-session`) and re-measuring on window and composer size changes, so tall panels or growing drafts never cover the official input; fall back to a compact top-right panel capped at about half the viewport height when the composer cannot be located.
+- Turn the action buttons into a fixed footer outside the scrollable body, so **Confirm & send** / **Not now** (and **Hide** while transcribing) stay visible even when the panel content overflows; compact the conversation-context list to an ~88px scroll area, lower the textarea minimum height, and tighten spacing to keep the panel small.
+- Scope Escape handling to the panel so Esc in the official composer is no longer intercepted; restore focus only when focus is still in the panel or body.
+- Update README, locale metadata, upgrade checklist, tests, and package version.
+
 ## 0.3.0 — 2026-12-28
 
 - Improve the built-in `prompt` / `polish` instructions so the model can use the glossary and selected conversation messages to repair clearly misrecognized proper nouns, product/project names, technical terms, acronyms, and names without inventing new information.

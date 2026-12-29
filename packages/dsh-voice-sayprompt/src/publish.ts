@@ -44,6 +44,10 @@ export interface PublishController {
    * text is preserved; blank text or an unchanged draft leaves it untouched.
    */
   dismiss(editedText?: string): void
+  /** Write edited dialog text back to the composer draft without submitting or hiding. */
+  syncDraft(editedText: string): void
+  /** Observe composer draft changes for this dialog's session. */
+  subscribeDraft(listener: (draft: string | undefined) => void): () => void
 }
 
 interface RemoteSuccess {
@@ -64,10 +68,14 @@ export interface SpeechRemoteLike {
 
 export interface SessionInputStateLike {
   draft: string
+  subscribe?(listener: () => void): () => void
 }
 
 export interface SessionInputLike {
-  readonly state: { getSnapshot(): SessionInputStateLike }
+  readonly state: {
+    getSnapshot(): SessionInputStateLike
+    subscribe?(listener: () => void): () => void
+  }
   setDraft(text: string): void
   submit(): void
 }
@@ -126,6 +134,20 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
       const sessionScope = sessions.scope(sessionId)
       if (sessionScope === undefined) return undefined
       return conversation.input.for(sessionScope).state.getSnapshot().draft
+    } catch {
+      return undefined
+    }
+  }
+
+  const currentInput = (): SessionInputLike | undefined => {
+    if (state.phase !== 'ready' || state.hidden) return undefined
+    const current = currentSessionId()
+    const sessionId = state.sessionId ?? current
+    if (sessionId === undefined || current === undefined || current !== sessionId) return undefined
+    try {
+      const sessionScope = sessions.scope(sessionId)
+      if (sessionScope === undefined) return undefined
+      return conversation.input.for(sessionScope)
     } catch {
       return undefined
     }
@@ -294,6 +316,43 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
         }
       }
       publish({ ...state, hidden: true, error: undefined })
+    },
+    syncDraft(editedText: string): void {
+      if (state.phase !== 'ready' || typeof state.text !== 'string' || state.text === '') return
+      const input = currentInput()
+      if (input === undefined) return
+      try {
+        const draft = input.state.getSnapshot().draft
+        let nextDraft: string
+        if (state.fullDraft === true) {
+          nextDraft = editedText
+        } else {
+          if (editedText === state.text) return
+          const at = draft.indexOf(state.text)
+          if (at < 0) return
+          nextDraft = draft.slice(0, at) + editedText + draft.slice(at + state.text.length)
+        }
+        if (nextDraft !== draft) input.setDraft(nextDraft)
+      } catch {
+        // Draft sync is best-effort; confirm/dismiss remain authoritative.
+      }
+    },
+    subscribeDraft(listener: (draft: string | undefined) => void): () => void {
+      const input = currentInput()
+      if (input === undefined) return () => {}
+      const stateStore = input.state
+      if (typeof stateStore.subscribe !== 'function') return () => {}
+      try {
+        return stateStore.subscribe(() => {
+          try {
+            listener(stateStore.getSnapshot().draft)
+          } catch {
+            // A listener failure must not break composer updates.
+          }
+        })
+      } catch {
+        return () => {}
+      }
     },
   }
 

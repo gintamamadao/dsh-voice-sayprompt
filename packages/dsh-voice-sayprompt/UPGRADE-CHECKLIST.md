@@ -3,7 +3,7 @@
 每次升级 **DSH**（或本插件、或官方 Voice input 相关包）后，按这份清单快速回归。
 目标：5 分钟内确认官方语音输入、Prompt 优化、录音完成弹窗与确认发布都仍然可靠。
 
-- 适用基线：DSH `0.4.0-rc.1`，插件 `0.3.0`
+- 适用基线：DSH `0.4.0-rc.1`，插件 `0.4.0`
 - 环境要求：Node.js 22+、pnpm 11
 - 升级前先记录：旧 DSH 版本 → 新 DSH 版本；插件版本/提交；是否升级了 `@deepseek-ai/dsh-*` 实验性语音包
 - 升级前建议先读 DSH 的升级说明，并保留上一个可用的插件版本，方便回退
@@ -35,7 +35,7 @@ pnpm test:sayprompt
 
 - [ ] `include:voice-prompt-optimizer`（`dsh-voice-sayprompt`）为 `enabled: true`、`fiberPhase: "active"`
 - [ ] 插件管理器重载结果无 warning（`set_plugin` 启用或重新安装后）
-- [ ] 「插件」页显示 **SayPrompt**，版本为 `0.3.0`（或本次升级后的版本）
+- [ ] 「插件」页显示 **SayPrompt**，版本为 `0.4.0`（或本次升级后的版本）
 - [ ] 设置侧栏仍有 **SayPrompt 设置** 页面，能读取并保存 `enabled` / `style` / `provider` / `model` / `globalPrompt` 等字段
 - [ ] 实时 Client Slots 检查 `shell.overlay` 时，仍能看到 **`voice-prompt-optimizer-publish`**、`active: true`（若看不到，先刷新页面或重启 DSH 再查）
 
@@ -54,10 +54,20 @@ pnpm test:sayprompt
 
 正常路径：
 
-- [ ] 说完点击停止后，页面出现居中弹窗 **「正在完成转录…」**，带不确定进度条
+- [ ] 说完点击停止后，页面右上角出现非阻塞浮层 **「正在完成转录…」**，带不确定进度条；没有全屏遮罩，浮层之外的页面仍可点击
 - [ ] 弹窗出现时机在录音结束后、最终文本返回前，而不是等结果回来才出现
+- [ ] 转写进行中浮层不会抢走官方输入框/麦克风的焦点；此时点官方输入框可以正常输入，点官方麦克风可以开始新的录音
+- [ ] 浮层底部始终停靠在官方输入卡片上方，不遮挡输入框卡片；把草稿敲成多行或添加附件把输入框撑高后，浮层随之上移（内容超出时浮层内部滚动）
+- [ ] 改变窗口高度/宽度后，浮层仍保持停靠在输入框上方，不溢出屏幕
+- [ ] 内容较多或窗口较矮使浮层高度受限时，只有中间内容区滚动，底部「确认发送」「暂不发送」始终可见、可点击
+- [ ] 「会话上下文」列表高度保持紧凑（约 88px，约 3 条消息，超出可滚动），不再把浮层撑得过大；文本框初始高度适中
 - [ ] 识别/优化完成后弹窗变为 **「转录已完成」**，显示可编辑文本域（`textarea.vpo-publish-editor`）并填入最终优化文本，焦点已在文本域
 - [ ] 录入前输入框草稿已有文字时，弹窗文本域显示的是「原有草稿 + 本次语音转写」的完整合并文本，而不是只有本次转写
+- [ ] 浮层打开时，官方输入框的附件、引用、斜杠命令、模型选择、麦克风都仍可点击使用；Tab 可以移出浮层到官方输入框（不再被焦点陷阱困住）
+- [ ] 在浮层文本域编辑后点击官方输入框使其失焦：官方草稿同步为编辑后的文本，浮层不关闭、不发送
+- [ ] 在官方输入框里修改/清空文字：浮层文本域实时跟随（浮层文本域正聚焦时以浮层输入为准）
+- [ ] 浮层打开时直接点击官方麦克风再说一句：不需要先点「暂不发送」；新转写按官方语义合并进官方草稿，完成后浮层显示更新后的合并文本
+- [ ] 浮层打开时通过官方输入框发送或清空草稿：浮层自动关闭
 - [ ] 修改文本域内容后点 **「确认发送」**，发送的是**编辑后的文本**，不是原转录文本；官方输入框按正常流程清空；不出现重复消息或重复草稿
 - [ ] 在文本域里修改后按 Enter 直接发送编辑后的文本，Shift+Enter 换行，Ctrl/Cmd+Enter 也能发送；焦点在弹窗容器上时按 Enter 也能发送
 - [ ] 清空文本域（或只留空白）时「确认发送」按钮禁用，点击不会发送
@@ -69,9 +79,10 @@ pnpm test:sayprompt
 
 非发送路径：
 
-- [ ] 进度中弹窗可出现「正在完成转录…」并停留；点 **「隐藏」** 或 Esc 只关闭弹窗，后台转写仍完成，文本仍写入输入框
-- [ ] 完成后点 **「暂不发送」** 或 Esc：弹窗关闭且不发送；若文本域已修改，编辑后的文本会写回输入框草稿（保留转录前后的其他草稿内容），可继续编辑或手动发送
-- [ ] 弹窗打开/关闭时焦点返回合理位置；Tab 循环包含文本域和按钮，不会跑出弹窗；Esc 不会误发给其他层
+- [ ] 进度中可出现「正在完成转录…」并停留；点 **「隐藏」** 或（焦点在浮层内时）按 Esc 只关闭浮层，后台转写仍完成，文本仍写入输入框
+- [ ] 完成后点 **「暂不发送」** 或（焦点在浮层内时）按 Esc：浮层关闭且不发送；若文本域已修改，编辑后的文本会写回输入框草稿（保留转录前后的其他草稿内容），可继续编辑或手动发送
+- [ ] 在官方输入框里按 Esc 不会被浮层拦截或关闭浮层
+- [ ] 浮层打开/关闭时焦点返回合理位置，但不会从官方输入框/麦克风抢回焦点
 - [ ] 弹窗显示错误提示时，文本域里已做的编辑不被重置
 - [ ] 重新优化失败/超时/保真校验未通过时，弹窗保留当前文本并显示对应原因，不自动发送
 
@@ -98,8 +109,9 @@ pnpm test:sayprompt
 - [ ] 官方语音输入仍把最终文本通过 `inputActions.insertText(...)` 写入输入框草稿
 - [ ] `uiSession.adapter.current.getSnapshot().props.sessionId` 仍可取到当前主会话 id
 - [ ] `sessions.scope(sessionId)`、`conversation.input.for(scope)` 仍可用
-- [ ] `SessionInput` 仍有 `state.getSnapshot().draft`、`setDraft(text)`、`submit()`
+- [ ] `SessionInput` 仍有 `state.getSnapshot().draft`、`setDraft(text)`、`submit()`；草稿实时同步依赖可选的 `state.subscribe(listener)`，若缺失则浮层退化为仅在失焦写回与确认时读取草稿
 - [ ] `shell.overlay` 仍是 root scope 的 list slot，且本插件 id `voice-prompt-optimizer-publish` 未被其他插件占用
+- [ ] 官方输入卡片仍带有 `data-composer-card` 与 `data-composer-session` 属性（浮层据此避开输入框）；若缺失，浮层退回右上角并限制最大高度
 - [ ] Host 仍可通过 `ctx.inject(['connection'], scope => scope.connection.fetch.register(...))` 注册 owner-only 路由 `/api/voice-prompt-optimizer/status`（GET）与 `/api/voice-prompt-optimizer/reoptimize`（POST）
 - [ ] Client 仍能通过 `ctx.sessions.binding(sessionId).eventSource.getSnapshot().entries` 读取当前会话事件窗口，并把所选历史消息随同源 `fetch` 请求发给 Host（Web 与 Desktop 的 `/api` 载体均可用）
 - [ ] Client 仍把 `react` / `react-dom` 作为 external，由 DSH 模块表提供
@@ -116,6 +128,8 @@ pnpm test:sayprompt
 | 弹窗显示「转录已完成」但确认提示找不到会话/会话已切换 | `uiSession.adapter.current` 或 `sessions.scope` 结构变化；先手动在输入框发送并记录 DSH 版本 |
 | 点确认提示「发送失败，请在输入框中重试」 | `conversation.input.for` / `SessionInput.submit` 变化或会话已不可用；检查官方输入框能否手动发送 |
 | 弹窗出现但文本没有进入输入框 | 官方 Voice input 的 `insertText` 行为变化；本插件不会自动写官方 DOM，需检查官方语音包 |
+| 浮层不跟随官方输入框的实时修改，或官方发送/清空后浮层没有自动关闭 | 检查 `SessionInput.state.subscribe` 是否仍存在；缺失时只有失焦写回与确认发送生效，可点「暂不发送」或 Esc 关闭 |
+| 浮层遮住了官方输入框 | 检查官方输入卡片是否仍有 `data-composer-card` 与 `data-composer-session` 属性；先刷新页面确认已加载最新 Client bundle，若仍失效记录 DSH 版本 |
 | 确认后草稿里还残留重复文本 | 官方发送成功后的清空逻辑变化；或草稿里含原转录前后其他内容时只替换了转录片段（本插件 0.2.3 起的预期行为）；检查 `conversation.input` 的 `setDraft` / `submit` 是否仍同步生效 |
 | 确认发送的内容仍是原转录而不是编辑后的文本 | 检查 `publish.confirm(editedText)` 是否仍被调用、`src/publish.ts` 中草稿替换逻辑和官方 `setDraft` 是否变化 |
 | 弹窗不出现或出现时机不对 | Host 是否注册 `/api/voice-prompt-optimizer/status`；当前识别服务是否实际为 SayPrompt（官方自动选择是否经过本插件）；`enabled` 是否为 true；请求里的 `providerId` 是否等于插件 `providerId`（配置自定义后需重载） |
@@ -127,5 +141,5 @@ pnpm test:sayprompt
 ## 7. 回退方式
 
 - 需要回退时，切回上一个可用版本（Git 历史或 npm 版本），重新执行 `pnpm build` 后在 DSH 中重载插件。
-- 不想回退但暂时不想用弹窗：完成时选择「暂不发送」/按 Esc/关闭弹窗，然后在输入框手动发送即可。
+- 不想回退但暂时不想用浮层：完成时选择「暂不发送」/按 Esc/点「隐藏」，然后在输入框手动发送即可；即使不关闭浮层，官方输入框和麦克风也保持可用。
 - 若确认发布功能因 DSH 升级失效，插件会在无法创建 bridge 时**只记录 warning 并跳过弹窗注册**；官方语音输入和手动发送仍可用，设置页仍可用。

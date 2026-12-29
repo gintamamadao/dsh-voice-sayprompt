@@ -150,7 +150,7 @@ const h = React.createElement
       publishWorkingHint: '正在识别并优化语音内容，请稍候…',
       publishHide: '隐藏',
       publishReadyTitle: '转录已完成',
-      publishReadyHint: '可以直接修改下面的文本；按 Enter 直接发送，Shift+Enter 换行，确认后会发送编辑后的内容。',
+      publishReadyHint: '可以直接修改下面的文本；按 Enter 直接发送，Shift+Enter 换行。弹窗打开时仍可继续使用官方输入框和麦克风，再次录音会自动合并更新这里的文本。',
       publishEditLabel: '转录文本（可编辑）',
       publishConfirm: '确认发送',
       publishLater: '暂不发送',
@@ -224,7 +224,7 @@ const h = React.createElement
       publishWorkingHint: 'Recognizing and optimizing your speech. This may take a moment…',
       publishHide: 'Hide',
       publishReadyTitle: 'Transcription ready',
-      publishReadyHint: 'You can edit the text below. Press Enter to send, Shift+Enter for a new line, and the edited text will be sent.',
+      publishReadyHint: 'You can edit the text below. Press Enter to send, Shift+Enter for a new line. The official composer and microphone stay usable while this panel is open; recording again updates this text automatically.',
       publishEditLabel: 'Transcript (editable)',
       publishConfirm: 'Confirm & send',
       publishLater: 'Not now',
@@ -275,32 +275,34 @@ const h = React.createElement
 .vpo-ok { color: var(--dsw-alias-state-success-primary); }
 .vpo-err { color: var(--dsw-alias-state-error-primary); }
 .vpo-muted { color: var(--dsw-alias-state-idle-primary); }
-.vpo-publish-root { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; padding: 24px; }
-.vpo-publish-mask { position: absolute; inset: 0; background: var(--dsw-alias-bg-mask-1, rgba(0,0,0,0.42)); backdrop-filter: var(--dsw-mask-blur, blur(4px)); }
-.vpo-publish-dialog { position: relative; z-index: 1; display: flex; flex-direction: column; gap: 14px; width: min(560px, 100%); max-height: calc(100vh - 48px); overflow-y: auto; box-sizing: border-box; padding: 22px 24px 20px; border-radius: var(--dsw-radius-panel, 16px); background: var(--dsw-alias-bg-layer-2, #ffffff); box-shadow: var(--dsw-elevation-prominent, 0 12px 40px rgba(0,0,0,0.24)); color: var(--dsw-alias-label-primary); font-size: 14px; line-height: 1.55; outline: none; }
+.vpo-publish-root { position: fixed; inset: 0; z-index: 1000; pointer-events: none; }
+.vpo-publish-dialog { position: absolute; top: 64px; right: 16px; z-index: 1; display: flex; flex-direction: column; gap: 12px; width: min(540px, calc(100vw - 32px)); max-height: min(52vh, calc(100vh - 88px)); overflow: hidden; box-sizing: border-box; padding: 22px 24px 16px; border-radius: var(--dsw-radius-panel, 16px); background: var(--dsw-alias-bg-layer-2, #ffffff); box-shadow: var(--dsw-elevation-prominent, 0 12px 40px rgba(0,0,0,0.24)); color: var(--dsw-alias-label-primary); font-size: 14px; line-height: 1.55; outline: none; pointer-events: auto; }
+.vpo-publish-body { display: flex; flex-direction: column; gap: 12px; min-height: 0; flex: 0 1 auto; overflow-y: auto; padding-right: 2px; }
 .vpo-publish-title { margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; }
 .vpo-publish-hint { margin: 0; color: var(--dsw-alias-label-secondary); }
 .vpo-publish-progress { position: relative; height: 4px; overflow: hidden; border-radius: 999px; background: var(--dsw-alias-bg-layer-1, rgba(0,0,0,0.06)); }
 .vpo-publish-progress::after { content: ''; position: absolute; top: 0; bottom: 0; left: -40%; width: 38%; border-radius: 999px; background: var(--dsw-alias-brand-primary, #2563eb); animation: vpo-publish-slide 1.1s ease-in-out infinite; }
 @keyframes vpo-publish-slide { from { left: -40%; } to { left: 100%; } }
 @media (prefers-reduced-motion: reduce) { .vpo-publish-progress::after { animation: none; left: 31%; } }
-.vpo-publish-editor { box-sizing: border-box; width: 100%; min-height: 120px; max-height: 260px; resize: vertical; font: inherit; font-size: 14px; line-height: 1.55; color: var(--dsw-alias-label-primary); padding: 10px 12px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; background: var(--dsw-alias-bg-base, transparent); }
+.vpo-publish-editor { box-sizing: border-box; width: 100%; min-height: 96px; max-height: 200px; resize: vertical; font: inherit; font-size: 14px; line-height: 1.55; color: var(--dsw-alias-label-primary); padding: 10px 12px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; background: var(--dsw-alias-bg-base, transparent); }
 .vpo-publish-editor:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary, #2563eb); outline-offset: 1px; border-color: var(--dsw-alias-brand-primary, #2563eb); }
 .vpo-publish-error { margin: 0; color: var(--dsw-alias-state-error-primary); font-size: 13px; }
 .vpo-publish-success { margin: 0; color: var(--dsw-alias-state-success-primary); font-size: 13px; }
-.vpo-publish-contexts { display: flex; flex-direction: column; gap: 8px; }
+.vpo-publish-contexts { display: flex; flex-direction: column; gap: 6px; }
 .vpo-publish-contexts-head { display: flex; flex-direction: column; gap: 2px; }
-.vpo-publish-context-list { display: flex; flex-direction: column; gap: 6px; max-height: 156px; overflow: auto; padding: 8px 10px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; background: var(--dsw-alias-bg-base, transparent); }
+.vpo-publish-contexts-head .vpo-label { font-size: 12px; font-weight: 500; }
+.vpo-publish-contexts-head .vpo-hint { font-size: 12px; line-height: 1.4; }
+.vpo-publish-context-list { display: flex; flex-direction: column; gap: 4px; max-height: 88px; overflow: auto; padding: 6px 8px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; background: var(--dsw-alias-bg-base, transparent); }
 .vpo-context-option { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; font-size: 13px; line-height: 1.45; }
 .vpo-context-option input { accent-color: var(--dsw-alias-brand-primary, #2563eb); width: 16px; height: 16px; margin: 1px 0 0; flex: none; }
 .vpo-context-option input:disabled { cursor: not-allowed; }
 .vpo-context-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-.vpo-context-title { font-weight: 500; }
-.vpo-context-preview { color: var(--dsw-alias-label-secondary); font-size: 12px; overflow-wrap: anywhere; }
+.vpo-context-title { font-weight: 500; line-height: 1.35; }
+.vpo-context-preview { color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.35; overflow-wrap: anywhere; }
 .vpo-publish-context-error { display: flex; align-items: center; gap: 8px; }
 .vpo-publish-context-actions { display: flex; justify-content: flex-start; }
 .vpo-publish-text-actions { display: flex; justify-content: flex-start; }
-.vpo-publish-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 2px; }
+.vpo-publish-actions { display: flex; flex: none; justify-content: flex-end; gap: 8px; padding-top: 10px; border-top: 1px solid var(--dsw-alias-border-l1); background: inherit; }
 .vpo-publish-btn { font: inherit; font-size: 13px; line-height: 20px; padding: 6px 14px; border-radius: 8px; cursor: pointer; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: var(--dsw-alias-label-primary); }
 .vpo-publish-btn:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,0.06)); }
 .vpo-publish-btn-primary { border-color: var(--dsw-alias-brand-primary, #2563eb); background: var(--dsw-alias-brand-primary, #2563eb); color: #ffffff; }
@@ -507,7 +509,6 @@ const h = React.createElement
       const state = React.useSyncExternalStore(publish.subscribe, publish.getSnapshot, publish.getSnapshot)
       const visible = state.phase !== 'idle' && !state.hidden
       const dialogRef = React.useRef<HTMLDivElement | null>(null)
-      const confirmRef = React.useRef<HTMLButtonElement | null>(null)
       const editorRef = React.useRef<HTMLTextAreaElement | null>(null)
       const [editedText, setEditedText] = React.useState('')
       const [contextMessages, setContextMessages] = React.useState<ConversationContextMessage[]>([])
@@ -516,6 +517,7 @@ const h = React.createElement
       const [selectedContexts, setSelectedContexts] = React.useState<Set<string>>(() => new Set())
       const [reoptMode, setReoptMode] = React.useState<'direct' | 'context' | null>(null)
       const [reoptNotice, setReoptNotice] = React.useState<{ ok: boolean; key: string } | null>(null)
+      const [panelLayout, setPanelLayout] = React.useState<{ top: number; bottom: number; maxHeight: number } | null>(null)
       const reoptAbortRef = React.useRef<AbortController | null>(null)
       const reoptimizing = reoptMode !== null
 
@@ -558,8 +560,72 @@ const h = React.createElement
 
       React.useEffect(() => {
         if (!visible) return undefined
+        type Layout = { top: number; bottom: number; maxHeight: number }
+        const apply = (next: Layout | null): void => {
+          setPanelLayout((previous) => {
+            if (previous === null && next === null) return previous
+            if (previous !== null && next !== null
+              && previous.top === next.top
+              && previous.bottom === next.bottom
+              && previous.maxHeight === next.maxHeight) return previous
+            return next
+          })
+        }
+        const isUsableCard = (card: HTMLElement): boolean => {
+          const rect = card.getBoundingClientRect()
+          return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < window.innerHeight
+        }
+        const findComposerCard = (): HTMLElement | null => {
+          const cards = Array.from(document.querySelectorAll<HTMLElement>('[data-composer-card]'))
+          if (state.sessionId !== undefined) {
+            const exact = cards.find(card => card.getAttribute('data-composer-session') === state.sessionId && isUsableCard(card))
+            if (exact !== undefined) return exact
+          }
+          return cards.find(isUsableCard) ?? null
+        }
+        let observedTarget: Element | null = null
+        let resizeObserver: ResizeObserver | undefined
+        const measure = (): void => {
+          const card = findComposerCard()
+          const target = card?.parentElement ?? card
+          if (target !== observedTarget) {
+            resizeObserver?.disconnect()
+            resizeObserver = undefined
+            observedTarget = target
+            if (target !== null && typeof ResizeObserver !== 'undefined') {
+              resizeObserver = new ResizeObserver(() => measure())
+              resizeObserver.observe(target)
+            }
+          }
+          if (card === null) {
+            apply(null)
+            return
+          }
+          const rect = card.getBoundingClientRect()
+          const viewportHeight = window.innerHeight
+          const gap = 12
+          const top = rect.top - gap - 64 < 220 ? 16 : 64
+          const available = Math.max(0, Math.round(rect.top - gap - top))
+          const bottom = Math.max(0, Math.round(viewportHeight - rect.top + gap))
+          apply({ top, bottom, maxHeight: available })
+        }
+        measure()
+        window.addEventListener('resize', measure)
+        window.visualViewport?.addEventListener('resize', measure)
+        return () => {
+          resizeObserver?.disconnect()
+          window.removeEventListener('resize', measure)
+          window.visualViewport?.removeEventListener('resize', measure)
+        }
+      }, [visible, state.sessionId])
+
+      React.useEffect(() => {
+        if (!visible) return undefined
         const onKeyDown = (event: KeyboardEvent): void => {
           if (event.key !== 'Escape') return
+          const dialog = dialogRef.current
+          const target = event.target
+          if (dialog === null || !(target instanceof Node) || !dialog.contains(target)) return
           event.preventDefault()
           event.stopPropagation()
           publish.dismiss(state.phase === 'ready' ? editedText : undefined)
@@ -569,17 +635,36 @@ const h = React.createElement
       }, [visible, publish, state.phase, editedText])
 
       React.useEffect(() => {
+        if (!visible || state.phase !== 'ready') return undefined
+        return publish.subscribeDraft((draft) => {
+          if (draft === undefined) return
+          if (draft === '') {
+            publish.dismiss()
+            return
+          }
+          if (document.activeElement === editorRef.current) return
+          if (state.fullDraft !== true && draft !== state.text) return
+          setEditedText(draft)
+          setReoptNotice(null)
+        })
+      }, [visible, state.phase, state.sessionId, state.fullDraft, state.text, publish])
+
+      React.useEffect(() => {
         if (!visible) return undefined
         const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
         return () => {
-          if (previous && previous.isConnected) previous.focus()
+          if (!previous || !previous.isConnected) return
+          const active = document.activeElement
+          if (active === null || active === document.body
+            || (active instanceof Node && dialogRef.current?.contains(active) === true)) {
+            previous.focus()
+          }
         }
       }, [visible])
 
       React.useEffect(() => {
-        if (!visible) return
-        if (state.phase === 'ready') editorRef.current?.focus()
-        else dialogRef.current?.focus()
+        if (!visible || state.phase !== 'ready') return
+        editorRef.current?.focus()
       }, [visible, state.phase])
 
       if (!visible) return null
@@ -642,27 +727,6 @@ const h = React.createElement
             return
           }
         }
-        if (event.key !== 'Tab') return
-        const focusable = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('button:not([disabled]), textarea:not([disabled]), input:not([disabled])'))
-        if (focusable.length === 0) {
-          event.preventDefault()
-          return
-        }
-        const first = focusable[0]
-        const last = focusable[focusable.length - 1]
-        if (!focusable.includes(document.activeElement as HTMLElement)) {
-          event.preventDefault()
-          if (event.shiftKey) last.focus()
-          else first.focus()
-          return
-        }
-        if (event.shiftKey && document.activeElement === first) {
-          event.preventDefault()
-          last.focus()
-        } else if (!event.shiftKey && document.activeElement === last) {
-          event.preventDefault()
-          first.focus()
-        }
       }
 
       let contextsNode: React.ReactNode
@@ -709,114 +773,120 @@ const h = React.createElement
 
       return createPortal(
         h('div', { className: 'vpo-publish-root', role: 'presentation' },
-          h('div', { className: 'vpo-publish-mask', 'aria-hidden': true }),
           h('div', {
             ref: dialogRef,
             className: 'vpo-publish-dialog',
             role: 'dialog',
-            'aria-modal': 'true',
             'aria-label': title,
             tabIndex: -1,
+            style: panelLayout === null
+              ? undefined
+              : { top: 'auto', bottom: `${panelLayout.bottom}px`, maxHeight: `${panelLayout.maxHeight}px` },
             onKeyDown: onDialogKeyDown,
           },
             h('style', { dangerouslySetInnerHTML: { __html: CSS } }),
             h('h2', { className: 'vpo-publish-title' }, title),
-            state.phase === 'ready'
-              ? h(React.Fragment, null,
-                h('p', { className: 'vpo-publish-hint' }, t('publishReadyHint')),
-                h('textarea', {
-                  ref: editorRef,
-                  className: 'vpo-publish-editor',
-                  'aria-label': t('publishEditLabel'),
-                  value: editedText,
-                  rows: 5,
-                  disabled: reoptimizing,
-                  onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => {
-                    setEditedText(event.currentTarget.value)
-                    setReoptNotice(null)
-                  },
-                  onKeyDown: (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-                    if (event.key !== 'Enter') return
-                    if (event.nativeEvent.isComposing || event.keyCode === 229) return
-                    if (event.shiftKey) return
-                    if (event.altKey || (event.ctrlKey && event.metaKey)) {
+            h('div', { className: 'vpo-publish-body' },
+              state.phase === 'ready'
+                ? h(React.Fragment, null,
+                  h('p', { className: 'vpo-publish-hint' }, t('publishReadyHint')),
+                  h('textarea', {
+                    ref: editorRef,
+                    className: 'vpo-publish-editor',
+                    'aria-label': t('publishEditLabel'),
+                    value: editedText,
+                    rows: 5,
+                    disabled: reoptimizing,
+                    onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => {
+                      setEditedText(event.currentTarget.value)
+                      setReoptNotice(null)
+                    },
+                    onBlur: (event: React.FocusEvent<HTMLTextAreaElement>) => {
+                      publish.syncDraft(event.currentTarget.value)
+                    },
+                    onKeyDown: (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+                      if (event.key !== 'Enter') return
+                      if (event.nativeEvent.isComposing || event.keyCode === 229) return
+                      if (event.shiftKey) return
+                      if (event.altKey || (event.ctrlKey && event.metaKey)) {
+                        event.preventDefault()
+                        return
+                      }
                       event.preventDefault()
-                      return
-                    }
-                    event.preventDefault()
-                    if (event.repeat) return
-                    if (canConfirm && !reoptimizing) publish.confirm(editedText)
-                  },
-                }),
-                errorKey ? h('p', { className: 'vpo-publish-error', role: 'alert' }, t(errorKey)) : null,
-                h('div', { className: 'vpo-publish-text-actions' },
-                  h('button', {
-                    type: 'button',
-                    className: 'vpo-publish-btn',
-                    disabled: !canReoptimizeDirect,
-                    onClick: () => runReoptimize('direct'),
-                  }, t(reoptMode === 'direct' ? 'publishReoptimizing' : 'publishReoptimizeDirect')),
-                ),
-                reoptimizing
-                  ? h('div', {
+                      if (event.repeat) return
+                      if (canConfirm && !reoptimizing) publish.confirm(editedText)
+                    },
+                  }),
+                  errorKey ? h('p', { className: 'vpo-publish-error', role: 'alert' }, t(errorKey)) : null,
+                  h('div', { className: 'vpo-publish-text-actions' },
+                    h('button', {
+                      type: 'button',
+                      className: 'vpo-publish-btn',
+                      disabled: !canReoptimizeDirect,
+                      onClick: () => runReoptimize('direct'),
+                    }, t(reoptMode === 'direct' ? 'publishReoptimizing' : 'publishReoptimizeDirect')),
+                  ),
+                  reoptimizing
+                    ? h('div', {
+                      className: 'vpo-publish-progress',
+                      role: 'progressbar',
+                      'aria-label': t('publishReoptimizing'),
+                    })
+                    : null,
+                  reoptNotice
+                    ? h('p', {
+                      className: reoptNotice.ok ? 'vpo-publish-success' : 'vpo-publish-error',
+                      role: reoptNotice.ok ? 'status' : 'alert',
+                    }, t(reoptNotice.key))
+                    : null,
+                  h('div', { className: 'vpo-publish-contexts' },
+                    h('div', { className: 'vpo-publish-contexts-head' },
+                      h('span', { className: 'vpo-label' }, t('publishContextsTitle')),
+                      h('span', { className: 'vpo-hint' }, t('publishContextsHint')),
+                    ),
+                    contextsNode,
+                    contextsStatus === 'ready' && contextMessages.length > 0
+                      ? h('div', { className: 'vpo-publish-context-actions' },
+                        h('button', {
+                          type: 'button',
+                          className: 'vpo-publish-btn',
+                          disabled: !canReoptimize,
+                          onClick: () => runReoptimize('context'),
+                        }, t(reoptMode === 'context' ? 'publishReoptimizing' : 'publishReoptimize')),
+                      )
+                      : null,
+                  ),
+                )
+                : h(React.Fragment, null,
+                  h('p', { className: 'vpo-publish-hint' }, t('publishWorkingHint')),
+                  h('div', {
                     className: 'vpo-publish-progress',
                     role: 'progressbar',
-                    'aria-label': t('publishReoptimizing'),
-                  })
-                  : null,
-                reoptNotice
-                  ? h('p', {
-                    className: reoptNotice.ok ? 'vpo-publish-success' : 'vpo-publish-error',
-                    role: reoptNotice.ok ? 'status' : 'alert',
-                  }, t(reoptNotice.key))
-                  : null,
-                h('div', { className: 'vpo-publish-contexts' },
-                  h('div', { className: 'vpo-publish-contexts-head' },
-                    h('span', { className: 'vpo-label' }, t('publishContextsTitle')),
-                    h('span', { className: 'vpo-hint' }, t('publishContextsHint')),
-                  ),
-                  contextsNode,
-                  contextsStatus === 'ready' && contextMessages.length > 0
-                    ? h('div', { className: 'vpo-publish-context-actions' },
-                      h('button', {
-                        type: 'button',
-                        className: 'vpo-publish-btn',
-                        disabled: !canReoptimize,
-                        onClick: () => runReoptimize('context'),
-                      }, t(reoptMode === 'context' ? 'publishReoptimizing' : 'publishReoptimize')),
-                    )
-                    : null,
+                    'aria-label': t('publishWorkingTitle'),
+                  }),
                 ),
-                h('div', { className: 'vpo-publish-actions' },
+            ),
+            h('div', { className: 'vpo-publish-actions' },
+              state.phase === 'ready'
+                ? h(React.Fragment, null,
                   h('button', {
                     type: 'button',
                     className: 'vpo-publish-btn',
                     onClick: () => publish.dismiss(editedText),
                   }, t('publishLater')),
                   h('button', {
-                    ref: confirmRef,
                     type: 'button',
                     className: 'vpo-publish-btn vpo-publish-btn-primary',
                     disabled: !canConfirm || reoptimizing,
                     onClick: () => publish.confirm(editedText),
                   }, t('publishConfirm')),
-                ),
-              )
-              : h(React.Fragment, null,
-                h('p', { className: 'vpo-publish-hint' }, t('publishWorkingHint')),
-                h('div', {
-                  className: 'vpo-publish-progress',
-                  role: 'progressbar',
-                  'aria-label': t('publishWorkingTitle'),
-                }),
-                h('div', { className: 'vpo-publish-actions' },
-                  h('button', {
-                    type: 'button',
-                    className: 'vpo-publish-btn',
-                    onClick: () => publish.dismiss(),
-                  }, t('publishHide')),
-                ),
-              ),
+                )
+                : h('button', {
+                  type: 'button',
+                  className: 'vpo-publish-btn',
+                  onClick: () => publish.dismiss(),
+                }, t('publishHide')),
+            ),
           ),
         ),
         document.body,
