@@ -5,7 +5,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { apply, inject } from '../src/client.js'
 import { SAMPLE_STORAGE_KEY } from '../src/samples.js'
-import { addVoiceSample } from '../src/records.js'
+import { addVoiceSample, markVoiceSamplesFinal } from '../src/records.js'
+import {
+  SAMPLE_GLOSSARY_CACHE_KEY,
+  SESSION_GLOSSARY_CACHE_KEY,
+  loadSampleGlossaryMemory,
+  loadSessionGlossaryCache,
+} from '../src/analysis-cache.js'
 
 ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -529,7 +535,7 @@ describe('voice optimizer settings page', () => {
     expect(buttonByText(container, 'globalTermsLearn')!.disabled).toBe(true)
     await act(async () => { fromChats.click() })
     await flush()
-    expect(api.glossaryFromSessions).toHaveBeenCalledWith(expect.any(AbortSignal))
+    expect(api.glossaryFromSessions).toHaveBeenCalledWith({ cache: [] }, expect.any(AbortSignal))
     expect(container.querySelector('.vpo-suggestion')!.textContent).toContain('赛普特 → SayPrompt')
     expect(container.querySelector('.vpo-suggestion')!.textContent).toContain('globalLearnSuggestionsHintSessions')
     expect(container.querySelector('.vpo-suggestion')!.textContent).toContain('来自最近 5 个对话')
@@ -678,7 +684,7 @@ describe('voice optimizer settings page', () => {
     const form = makeForm(BASE_VALUE)
     let received: AbortSignal | undefined
     const api = {
-      glossaryFromSessions: vi.fn((signal?: AbortSignal) => new Promise((_resolve, reject) => {
+      glossaryFromSessions: vi.fn((_request: unknown, signal?: AbortSignal) => new Promise((_resolve, reject) => {
         received = signal
         signal?.addEventListener('abort', () => reject(new Error('aborted')))
       })),
@@ -699,6 +705,148 @@ describe('voice optimizer settings page', () => {
     expect(container.querySelector('[role="progressbar"]')).toBeNull()
     expect(buttonByText(container, 'globalLearnCancel')).toBeUndefined()
     expect(buttonByText(container, 'globalTermsLearnSessions')!.disabled).toBe(false)
+  })
+
+  it('reuses cached conversations and sends only cache records in later requests', async () => {
+    const { registrations } = setup()
+    componentForTest = registrations[0].component
+    const form = makeForm(BASE_VALUE)
+    const sessions = [
+      { sessionId: 's1', fingerprint: 'sg1:a', summary: '第一次', entries: [{ from: '赛普特', to: 'SayPrompt' }] },
+      { sessionId: 's2', fingerprint: 'sg1:b', summary: '', entries: [] },
+    ]
+    const api = {
+      glossaryFromSessions: vi.fn()
+        .mockResolvedValueOnce({
+          ok: true as const,
+          mode: 'glossary' as const,
+          summary: '第一次',
+          entries: [{ from: '赛普特', to: 'SayPrompt' }],
+          reused: 0,
+          analyzed: 2,
+          sessions,
+        })
+        .mockResolvedValueOnce({
+          ok: true as const,
+          mode: 'glossary' as const,
+          summary: '第一次',
+          entries: [{ from: '赛普特', to: 'SayPrompt' }],
+          reused: 2,
+          analyzed: 0,
+          sessions,
+        }),
+      learn: vi.fn(),
+      reoptimize: vi.fn(),
+    }
+    const container = await render({ t: (key: string) => key, form, contextsApi: api })
+    await openGlobalPane(container, 'terms')
+    await act(async () => { buttonByText(container, 'globalTermsLearnSessions')!.click() })
+    await flush()
+    expect(api.glossaryFromSessions.mock.calls[0][0]).toEqual({ cache: [] })
+    expect(container.querySelector('.vpo-publish-success')!.textContent).toBe('globalLearnMemorySessionsAnalyzed')
+    expect(container.querySelector('.vpo-suggestion')!.textContent).toContain('赛普特 → SayPrompt')
+    const cached = loadSessionGlossaryCache()
+    expect(cached.map(record => record.sessionId).sort()).toEqual(['s1', 's2'])
+    expect(cached.find(record => record.sessionId === 's1')!.analyzedAt).toBeTruthy()
+    expect(localStorage.getItem(SESSION_GLOSSARY_CACHE_KEY)).not.toBeNull()
+
+    await act(async () => { buttonByText(container, 'globalTermsLearnSessions')!.click() })
+    await flush()
+    expect(api.glossaryFromSessions).toHaveBeenCalledTimes(2)
+    const request = api.glossaryFromSessions.mock.calls[1][0] as { cache: any[] }
+    expect(request.cache.map(record => record.sessionId).sort()).toEqual(['s1', 's2'])
+    expect(request.cache.find(record => record.sessionId === 's1')!.fingerprint).toBe('sg1:a')
+    expect(container.querySelector('.vpo-publish-success')!.textContent).toBe('globalLearnMemorySessionsReused')
+    expect(container.querySelector('.vpo-suggestion')!.textContent).toContain('赛普特 → SayPrompt')
+  })
+
+  it('reuses cached samples, analyzes only new or changed ones, and clears the cache with samples', async () => {
+    const { registrations } = setup()
+    componentForTest = registrations[0].component
+    const form = makeForm(BASE_VALUE)
+    addVoiceSample({
+      sessionId: 'a', raw: '第一原始', optimized: '第一优化', optimization: { optimized: true },
+    })
+    addVoiceSample({
+      sessionId: 'b', raw: '第二原始', optimized: '第二优化', optimization: { optimized: true },
+    })
+    const api = {
+      learn: vi.fn()
+        .mockResolvedValueOnce({
+          ok: true as const,
+          mode: 'glossary' as const,
+          summary: '第一批',
+          entries: [{ from: '旋图', to: '旋涂' }],
+        })
+        .mockResolvedValueOnce({
+          ok: true as const,
+          mode: 'glossary' as const,
+          summary: '第二批',
+          entries: [{ from: '新误', to: '新正' }],
+        })
+        .mockResolvedValueOnce({
+          ok: true as const,
+          mode: 'glossary' as const,
+          summary: '第三批',
+          entries: [],
+        }),
+      reoptimize: vi.fn(),
+    }
+    const container = await render({ t: (key: string) => key, form, contextsApi: api })
+    await openGlobalPane(container, 'terms')
+    await act(async () => { buttonByText(container, 'globalTermsLearn')!.click() })
+    await flush()
+    expect(api.learn).toHaveBeenCalledTimes(1)
+    let request = api.learn.mock.calls[0][0] as {
+      samples: Array<{ raw: string }>
+      existingEntries?: Array<{ from: string; to: string }>
+    }
+    expect(request.samples).toHaveLength(2)
+    expect(request.existingEntries).toBeUndefined()
+    expect(container.querySelector('.vpo-suggestion')!.textContent).toContain('旋图 → 旋涂')
+    expect(container.querySelector('.vpo-publish-success')!.textContent).toBe('globalLearnMemorySamplesAnalyzed')
+    expect(Object.keys(loadSampleGlossaryMemory().analyzed)).toHaveLength(2)
+    expect(localStorage.getItem(SAMPLE_GLOSSARY_CACHE_KEY)).not.toBeNull()
+
+    // Nothing changed: reuse the local cache without calling the model again.
+    await act(async () => { buttonByText(container, 'globalTermsLearn')!.click() })
+    await flush()
+    expect(api.learn).toHaveBeenCalledTimes(1)
+    expect(container.querySelector('.vpo-suggestion')!.textContent).toContain('旋图 → 旋涂')
+    expect(container.querySelector('.vpo-publish-success')!.textContent).toBe('globalLearnMemorySamplesReused')
+
+    // A new sample sends only that sample and merges the returned suggestions.
+    await act(async () => {
+      addVoiceSample({
+        sessionId: 'c', raw: '第三原始', optimized: '第三优化', optimization: { optimized: true },
+      })
+    })
+    await act(async () => { buttonByText(container, 'globalTermsLearn')!.click() })
+    await flush()
+    expect(api.learn).toHaveBeenCalledTimes(2)
+    request = api.learn.mock.calls[1][0] as typeof request
+    expect(request.samples.map(sample => sample.raw)).toEqual(['第三原始'])
+    expect(request.existingEntries).toEqual([{ from: '旋图', to: '旋涂' }])
+    expect(container.querySelector('.vpo-suggestion')!.textContent).toContain('旋图 → 旋涂')
+    expect(container.querySelector('.vpo-suggestion')!.textContent).toContain('新误 → 新正')
+    expect(container.querySelector('.vpo-publish-success')!.textContent).toBe('globalLearnMemorySamplesMixed')
+    expect(Object.keys(loadSampleGlossaryMemory().analyzed)).toHaveLength(3)
+
+    // A record whose final sent text changed is treated as new content.
+    await act(async () => { markVoiceSamplesFinal('a', '第一最终', 'panel') })
+    await act(async () => { buttonByText(container, 'globalTermsLearn')!.click() })
+    await flush()
+    expect(api.learn).toHaveBeenCalledTimes(3)
+    request = api.learn.mock.calls[2][0] as typeof request
+    expect(request.samples.map(sample => sample.raw)).toEqual(['第一原始'])
+
+    // Clearing samples also clears their analysis cache.
+    await openGlobalPane(container, 'samples')
+    await act(async () => { buttonByText(container, 'samplesClear')!.click() })
+    await act(async () => { buttonByText(container, 'samplesClearConfirm')!.click() })
+    await flush()
+    expect(localStorage.getItem(SAMPLE_GLOSSARY_CACHE_KEY)).toBeNull()
+    expect(loadSampleGlossaryMemory().entries).toEqual([])
   })
 
   it('hides the apply action when glossary analysis finds no suggestions', async () => {

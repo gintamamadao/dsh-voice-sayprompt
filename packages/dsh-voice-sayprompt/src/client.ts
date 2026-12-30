@@ -12,12 +12,28 @@ import type { VoiceConfig } from './config.js'
 import { CSS } from './client-styles.js'
 import { createVoiceContextsApi, defaultVoiceContextsApi } from './context-api.js'
 import type { VoiceContextsApi } from './context-api.js'
-import { MAX_LEARN_FIELD_CHARS, MAX_LEARN_SAMPLES, MAX_LEARN_TOTAL_CHARS, extractSentUserMessages } from './contexts.js'
+import {
+  MAX_CACHED_SAMPLE_ENTRIES,
+  MAX_LEARN_FIELD_CHARS,
+  MAX_LEARN_SAMPLES,
+  MAX_LEARN_TOTAL_CHARS,
+  extractSentUserMessages,
+} from './contexts.js'
 import type {
   GlossarySuggestion,
   LearnErrorCode,
   ReoptimizeErrorCode,
 } from './contexts.js'
+import {
+  clearSampleGlossaryMemory,
+  loadSampleGlossaryMemory,
+  loadSessionGlossaryCache,
+  mergeGlossarySuggestions,
+  mergeSessionGlossaryCache,
+  saveSampleGlossaryMemory,
+  toSessionCacheRecords,
+} from './analysis-cache.js'
+import { fingerprintSample } from './fingerprint.js'
 import { parseGlossary } from './glossary.js'
 import { POLISH_SYSTEM, PROMPT_SYSTEM } from './prompts.js'
 import { createPublishBridge } from './publish.js'
@@ -221,7 +237,7 @@ const h = React.createElement
       globalDefaultPromptView: '查看内置默认 Prompt',
       globalPromptUsingDefault: '未设置附加内容，使用内置默认 Prompt',
       globalTermsLearnSessions: '从最近 5 个对话整理',
-      globalTermsLearnSessionsHint: '读取最近最多 5 个有效对话的完整内容，分批整理术语建议',
+      globalTermsLearnSessionsHint: '整理最近最多 5 个有效对话；内容未变化的对话复用本地缓存，不重复发送',
       globalTermsLearningSessions: '正在分批整理最近 5 个对话…',
       globalTermsNoConversations: '最近没有可用于整理术语的对话内容。',
       globalLearnSuggestionsHintSessions: '来自最近最多 5 个有效对话（分批分析后合并）；点击条目选择要保留的术语，再点一次取消，不会自动应用',
@@ -236,7 +252,7 @@ const h = React.createElement
       globalTermsDeleteLabel: '删除这条术语',
       globalTermsLearn: '从语音样本整理建议',
       globalTermsLearning: '正在分析样本…',
-      globalTermsLearnHint: '使用最近最多 30 条本机语音样本生成术语建议',
+      globalTermsLearnHint: '整理最近最多 30 条本机语音样本；已整理的样本复用本地缓存，不重复发送',
       globalTermsSave: '保存术语表',
       globalTermsInvalid: '每条术语都需要同时填写错词和正确写法，且两者不能相同。',
       globalTermsTooLong: '术语表过长（最多 4000 字符），未保存。',
@@ -248,6 +264,12 @@ const h = React.createElement
       globalLearnQueued: '已加入术语表草稿，记得保存术语表。',
       globalLearnAlreadyPresent: '这些术语已经在草稿里了。',
       globalLearnLimited: '部分建议超出术语表上限（100 条 / 4000 字符），未加入；请保存后删除旧术语再试。',
+      globalLearnMemorySessionsReused: '已复用本地缓存（{reused} 个对话），未调用模型。',
+      globalLearnMemorySessionsMixed: '已复用 {reused} 个已整理对话，只分析 {analyzed} 个新对话。',
+      globalLearnMemorySessionsAnalyzed: '已整理 {analyzed} 个对话并记录到本地缓存。',
+      globalLearnMemorySamplesReused: '已复用本地缓存（{reused} 条样本），未调用模型。',
+      globalLearnMemorySamplesMixed: '已复用 {reused} 条已整理样本，只分析 {analyzed} 条新样本。',
+      globalLearnMemorySamplesAnalyzed: '已整理 {analyzed} 条样本并记录到本地缓存。',
       globalSamplesOffNote: '记录已关闭，之前的样本仍保留在本机，可导出或清空。',
       globalSamplesCountLabel: '条样本',
       globalSamplesCharsLabel: '字符',
@@ -390,7 +412,7 @@ const h = React.createElement
       globalDefaultPromptView: 'View built-in default prompt',
       globalPromptUsingDefault: 'No extra prompt; using the built-in default',
       globalTermsLearnSessions: 'Suggest from the 5 most recent chats',
-      globalTermsLearnSessionsHint: 'Read up to the 5 most recent valid conversations and suggest glossary entries in batches',
+      globalTermsLearnSessionsHint: 'Organize up to the 5 most recent valid conversations; unchanged ones reuse the local cache and are not sent again',
       globalTermsLearningSessions: 'Analyzing the 5 most recent chats in batches…',
       globalTermsNoConversations: 'No recent conversations are available to suggest glossary entries.',
       globalLearnSuggestionsHintSessions: 'From up to the 5 most recent valid conversations (analyzed in batches and merged); click an entry to select it and click again to deselect — nothing is applied automatically',
@@ -405,7 +427,7 @@ const h = React.createElement
       globalTermsDeleteLabel: 'Delete this term',
       globalTermsLearn: 'Suggest from voice samples',
       globalTermsLearning: 'Analyzing samples…',
-      globalTermsLearnHint: 'Use up to the 30 most recent local voice samples to suggest glossary entries',
+      globalTermsLearnHint: 'Organize up to the 30 most recent local voice samples; analyzed samples reuse the local cache and are not sent again',
       globalTermsSave: 'Save glossary',
       globalTermsInvalid: 'Each term needs both a wrong form and a preferred form, and they must differ.',
       globalTermsTooLong: 'The glossary is too long (4000 characters max). Nothing was saved.',
@@ -417,6 +439,12 @@ const h = React.createElement
       globalLearnQueued: 'Added to the glossary draft. Save the glossary to apply it.',
       globalLearnAlreadyPresent: 'Those terms are already in the draft.',
       globalLearnLimited: 'Some suggestions were not added because the glossary limit (100 entries / 4000 characters) was reached. Save, remove unused entries, then try again.',
+      globalLearnMemorySessionsReused: 'Reused the local cache ({reused} conversations); no model call was made.',
+      globalLearnMemorySessionsMixed: 'Reused {reused} organized conversations and analyzed only {analyzed} new ones.',
+      globalLearnMemorySessionsAnalyzed: 'Analyzed {analyzed} conversations and saved them to the local cache.',
+      globalLearnMemorySamplesReused: 'Reused the local cache ({reused} samples); no model call was made.',
+      globalLearnMemorySamplesMixed: 'Reused {reused} analyzed samples and analyzed only {analyzed} new ones.',
+      globalLearnMemorySamplesAnalyzed: 'Analyzed {analyzed} samples and saved them to the local cache.',
       globalSamplesOffNote: 'Recording is off. Previously saved samples stay on this device and can still be exported or cleared.',
       globalSamplesCountLabel: 'samples',
       globalSamplesCharsLabel: 'characters',
@@ -471,6 +499,7 @@ const h = React.createElement
     }
 
     function learnSamplePayload(): Array<{
+      id: string
       raw: string
       optimized: string
       finalText?: string
@@ -478,6 +507,7 @@ const h = React.createElement
     }> {
       const all = loadVoiceSamples()
       const selected: Array<{
+        id: string
         raw: string
         optimized: string
         finalText?: string
@@ -493,6 +523,7 @@ const h = React.createElement
         // Match the Host's validation limit: keep the most recent records that fit as a whole.
         if (total + size > MAX_LEARN_TOTAL_CHARS) break
         selected.push({
+          id: sample.id,
           raw,
           optimized,
           ...(finalText === undefined ? {} : { finalText }),
@@ -569,12 +600,24 @@ const h = React.createElement
         partial?: boolean
       } | null>(null)
       const [selectedSuggestions, setSelectedSuggestions] = React.useState<Set<string>>(() => new Set())
-      const [learnNotice, setLearnNotice] = React.useState<{ ok: boolean; key: string } | null>(null)
+      const [learnNotice, setLearnNotice] = React.useState<{
+        ok: boolean
+        key: string
+        vars?: Record<string, string | number>
+      } | null>(null)
       const lastServerPrompt = React.useRef<string | null>(initialGlobalPrompt)
       const lastServerGlossary = React.useRef<string | null>(snap.value?.glossary ?? null)
       const learnAbortRef = React.useRef<AbortController | null>(null)
 
       const style = h('style', { dangerouslySetInnerHTML: { __html: CSS } })
+
+      const renderLearnNotice = (item: { key: string; vars?: Record<string, string | number> }): string => {
+        let text = t(item.key)
+        for (const [name, value] of Object.entries(item.vars ?? {})) {
+          text = text.split(`{${name}}`).join(String(value))
+        }
+        return text
+      }
 
       React.useEffect(() => () => {
         learnAbortRef.current?.abort()
@@ -719,6 +762,24 @@ const h = React.createElement
         if (learnBusy !== null || sampleCount === 0) return
         const samples = learnSamplePayload()
         if (samples.length === 0) return
+        const memory = loadSampleGlossaryMemory()
+        const fresh: Array<(typeof samples)[number] & { fingerprint: string }> = []
+        for (const sample of samples) {
+          const fingerprint = fingerprintSample(sample)
+          if (memory.analyzed[sample.id]?.fingerprint !== fingerprint) fresh.push({ ...sample, fingerprint })
+        }
+        const reused = samples.length - fresh.length
+        const savedRows = parseGlossary(snap.value?.glossary ?? '')
+        const savedFrom = new Set(savedRows.map(([from]) => from))
+        const savedTo = new Set(savedRows.map(([, to]) => to))
+        const filterSaved = (entries: GlossarySuggestion[]): GlossarySuggestion[] =>
+          entries.filter(entry => !savedFrom.has(entry.from) && !savedTo.has(entry.to))
+        if (fresh.length === 0) {
+          setLearnSuggestion({ summary: memory.summary, entries: filterSaved(memory.entries), source: 'samples' })
+          setLearnNotice({ ok: true, key: 'globalLearnMemorySamplesReused', vars: { reused } })
+          return
+        }
+        const existingEntries = memory.entries
         learnAbortRef.current?.abort()
         const controller = new AbortController()
         learnAbortRef.current = controller
@@ -726,11 +787,41 @@ const h = React.createElement
         setLearnSuggestion(null)
         setSelectedSuggestions(new Set())
         setLearnNotice(null)
-        void api.learn({ mode: 'glossary', samples }, controller.signal)
+        void api.learn({
+          mode: 'glossary',
+          samples: fresh.map(sample => ({
+            raw: sample.raw,
+            optimized: sample.optimized,
+            ...(sample.finalText === undefined ? {} : { finalText: sample.finalText }),
+            ...(sample.createdAt === undefined ? {} : { createdAt: sample.createdAt }),
+          })),
+          ...(existingEntries.length === 0 ? {} : { existingEntries }),
+        }, controller.signal)
           .then((result) => {
             if (controller.signal.aborted || learnAbortRef.current !== controller) return
             if (result.ok) {
-              setLearnSuggestion({ summary: result.summary, entries: result.entries, source: 'samples' })
+              const now = new Date()
+              const nowIso = now.toISOString()
+              const storedIds = new Set(loadVoiceSamples().map(sample => sample.id))
+              const analyzed: typeof memory.analyzed = {}
+              for (const [id, record] of Object.entries(memory.analyzed)) {
+                if (storedIds.has(id)) analyzed[id] = record
+              }
+              for (const sample of fresh) {
+                analyzed[sample.id] = { fingerprint: sample.fingerprint, analyzedAt: nowIso }
+              }
+              const summaryParts = [memory.summary, result.summary]
+                .map(part => part.trim())
+                .filter(part => part !== '')
+              const summary = [...new Set(summaryParts)].join('；').slice(0, 600)
+              const entries = mergeGlossarySuggestions(existingEntries, result.entries, MAX_CACHED_SAMPLE_ENTRIES)
+              saveSampleGlossaryMemory({ analyzed, summary, entries, updatedAt: nowIso })
+              setLearnSuggestion({ summary, entries: filterSaved(entries), source: 'samples' })
+              setLearnNotice({
+                ok: true,
+                key: reused === 0 ? 'globalLearnMemorySamplesAnalyzed' : 'globalLearnMemorySamplesMixed',
+                vars: { reused, analyzed: fresh.length },
+              })
             } else {
               setLearnNotice({ ok: false, key: learnErrorKey(result.code) })
             }
@@ -759,16 +850,29 @@ const h = React.createElement
         setLearnSuggestion(null)
         setSelectedSuggestions(new Set())
         setLearnNotice(null)
-        void api.glossaryFromSessions(controller.signal)
+        const cache = toSessionCacheRecords(loadSessionGlossaryCache())
+        void api.glossaryFromSessions({ cache }, controller.signal)
           .then((result) => {
             if (controller.signal.aborted || learnAbortRef.current !== controller) return
             if (result.ok) {
+              if (result.sessions !== undefined) mergeSessionGlossaryCache(result.sessions)
               setLearnSuggestion({
                 summary: result.summary,
                 entries: result.entries,
                 source: 'sessions',
                 ...(result.partial === true ? { partial: true } : {}),
               })
+              if (typeof result.reused === 'number' && typeof result.analyzed === 'number') {
+                setLearnNotice({
+                  ok: true,
+                  key: result.analyzed === 0
+                    ? 'globalLearnMemorySessionsReused'
+                    : result.reused === 0
+                      ? 'globalLearnMemorySessionsAnalyzed'
+                      : 'globalLearnMemorySessionsMixed',
+                  vars: { reused: result.reused, analyzed: result.analyzed },
+                })
+              }
             } else {
               setLearnNotice({
                 ok: false,
@@ -875,6 +979,7 @@ const h = React.createElement
           return
         }
         const ok = clearVoiceSamples()
+        if (ok) clearSampleGlossaryMemory()
         setConfirmClear(false)
         setNotice({ ok, text: t(ok ? 'samplesCleared' : 'samplesStorageFailed') })
       }
@@ -1143,7 +1248,7 @@ const h = React.createElement
           ? h('p', {
             className: learnNotice.ok ? 'vpo-publish-success' : 'vpo-publish-error',
             role: learnNotice.ok ? 'status' : 'alert',
-          }, t(learnNotice.key))
+          }, renderLearnNotice(learnNotice))
           : null,
         learnSuggestion
           ? h('div', { className: 'vpo-suggestion' },

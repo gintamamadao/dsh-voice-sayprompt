@@ -9,6 +9,8 @@ import {
   STATUS_ROUTE,
 } from './contexts.js'
 import type {
+  GlossarySessionCacheRecord,
+  GlossarySessionsRequest,
   GlossarySuggestion,
   LearnErrorCode,
   LearnRequest,
@@ -26,7 +28,7 @@ import type {
 export interface VoiceContextsApi {
   reoptimize(request: ReoptimizeRequest, signal?: AbortSignal): Promise<ReoptimizeResponse>
   learn(request: LearnRequest, signal?: AbortSignal): Promise<LearnResponse>
-  glossaryFromSessions(signal?: AbortSignal): Promise<LearnResponse>
+  glossaryFromSessions(request?: GlossarySessionsRequest, signal?: AbortSignal): Promise<LearnResponse>
   sessionPrompt(request: SessionPromptRequest, signal?: AbortSignal): Promise<SessionPromptResponse>
   syncSessionContext(request: SessionContextRequest, signal?: AbortSignal): Promise<SessionContextResponse>
   status(signal?: AbortSignal): Promise<VoiceStatusResponse | undefined>
@@ -71,6 +73,29 @@ function readGlossarySuggestions(value: unknown): GlossarySuggestion[] | undefin
   return entries
 }
 
+function readSessionCacheRecords(value: unknown): GlossarySessionCacheRecord[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const records: GlossarySessionCacheRecord[] = []
+  for (const item of value) {
+    if (item === null || typeof item !== 'object') return undefined
+    const record = item as Record<string, unknown>
+    if (typeof record.sessionId !== 'string' || record.sessionId === ''
+      || typeof record.fingerprint !== 'string' || record.fingerprint === ''
+      || typeof record.summary !== 'string') {
+      return undefined
+    }
+    const entries = readGlossarySuggestions(record.entries)
+    if (entries === undefined) return undefined
+    records.push({
+      sessionId: record.sessionId,
+      fingerprint: record.fingerprint,
+      summary: record.summary,
+      entries,
+    })
+  }
+  return records
+}
+
 function readLearnResponse(value: unknown): LearnResponse | undefined {
   if (value === null || typeof value !== 'object') return undefined
   const record = value as Record<string, unknown>
@@ -82,12 +107,22 @@ function readLearnResponse(value: unknown): LearnResponse | undefined {
   if (record.mode === 'glossary') {
     const entries = readGlossarySuggestions(record.entries)
     if (entries !== undefined) {
+      const reused = typeof record.reused === 'number' && Number.isInteger(record.reused) && record.reused >= 0
+        ? record.reused
+        : undefined
+      const analyzed = typeof record.analyzed === 'number' && Number.isInteger(record.analyzed) && record.analyzed >= 0
+        ? record.analyzed
+        : undefined
+      const sessions = record.sessions === undefined ? undefined : readSessionCacheRecords(record.sessions)
       return {
         ok: true,
         mode: 'glossary',
         summary,
         entries,
         ...(record.partial === true ? { partial: true } : {}),
+        ...(reused === undefined ? {} : { reused }),
+        ...(analyzed === undefined ? {} : { analyzed }),
+        ...(sessions === undefined ? {} : { sessions }),
       }
     }
   }
@@ -169,7 +204,7 @@ export function createVoiceContextsApi(options: VoiceContextsApiOptions = {}): V
         return { ok: false, code: 'network' }
       }
     },
-    async glossaryFromSessions(signal?: AbortSignal) {
+    async glossaryFromSessions(request: GlossarySessionsRequest = {}, signal?: AbortSignal) {
       const send = resolveFetcher()
       if (send === undefined) return { ok: false, code: 'network' }
       try {
@@ -177,7 +212,7 @@ export function createVoiceContextsApi(options: VoiceContextsApiOptions = {}): V
           method: 'POST',
           credentials: 'same-origin',
           headers: { accept: 'application/json', 'content-type': 'application/json' },
-          body: '{}',
+          body: JSON.stringify(request),
           signal,
         })
         const parsed = readLearnResponse(await response.json())

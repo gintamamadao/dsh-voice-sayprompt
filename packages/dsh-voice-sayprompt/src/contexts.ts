@@ -15,6 +15,9 @@ export const MAX_LEARN_SAMPLES = 30
 export const MAX_LEARN_FIELD_CHARS = 4000
 export const MAX_LEARN_TOTAL_CHARS = 120_000
 export const MAX_GLOSSARY_SUGGESTIONS = 30
+export const MAX_CACHED_SESSIONS = 100
+export const MAX_CACHED_SESSION_ENTRIES = 200
+export const MAX_CACHED_SAMPLE_ENTRIES = 200
 export const MAX_SESSION_MESSAGES = 200
 export const MAX_SESSION_MESSAGE_CHARS = 20000
 export const MAX_SESSION_TOTAL_CHARS = 120000
@@ -72,11 +75,25 @@ export interface LearnSample {
 export interface LearnRequest {
   mode: LearnMode
   samples: LearnSample[]
+  /** Glossary suggestions already cached locally from earlier samples; avoid duplicates. */
+  existingEntries?: GlossarySuggestion[]
 }
 
 export interface GlossarySuggestion {
   from: string
   to: string
+}
+
+/** One conversation's cached glossary analysis, keyed by its content fingerprint. */
+export interface GlossarySessionCacheRecord {
+  sessionId: string
+  fingerprint: string
+  summary: string
+  entries: GlossarySuggestion[]
+}
+
+export interface GlossarySessionsRequest {
+  cache?: GlossarySessionCacheRecord[]
 }
 
 export interface SessionPromptContext {
@@ -129,7 +146,19 @@ export type LearnErrorCode =
   | 'network'
 
 export type LearnResponse =
-  | { ok: true; mode: 'glossary'; summary: string; entries: GlossarySuggestion[]; partial?: boolean }
+  | {
+    ok: true
+    mode: 'glossary'
+    summary: string
+    entries: GlossarySuggestion[]
+    partial?: boolean
+    /** Sessions reused from the local cache (no model call). */
+    reused?: number
+    /** Sessions analyzed and completed in this run. */
+    analyzed?: number
+    /** Updated cache records for the handled sessions. */
+    sessions?: GlossarySessionCacheRecord[]
+  }
   | { ok: false; code: LearnErrorCode }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

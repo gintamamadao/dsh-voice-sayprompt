@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Add a browser-local glossary analysis cache. Recent-conversation analysis now stores each conversation's content fingerprint, summary and suggestions under `voice-prompt-optimizer:session-glossary-cache:v1`, reuses unchanged conversations without calling the model, and sends only new or content-changed conversations (still analyzed in batches per conversation). Sessions that succeed with no suggestions are cached too; failed sessions are not cached and retry on the next click.
+- Make voice-sample glossary suggestions incremental. Samples are fingerprinted under `voice-prompt-optimizer:sample-glossary-cache:v1`; only new or content-changed samples are sent to the model (a changed `finalText` counts as changed content), and cached pending suggestions are passed to the model to avoid duplicates and merged into the result. Clearing voice samples also clears this cache.
+- Show a short status line after each analysis with how many conversations or samples were reused from the local cache and how many were newly analyzed, and mention the cache in the settings hints and README.
+- Cache records contain only content fingerprints, summaries and glossary suggestions — never raw conversation text or sample text — and stay in the current browser profile. README privacy and limits are updated accordingly.
+
 ## 0.5.1 — 2026-12-30
 
 - Rewrite the README as a shorter, task-oriented guide: add explicit steps for opening SayPrompt settings, separate everyday usage from global materials and privacy, and condense configuration and known limitations.

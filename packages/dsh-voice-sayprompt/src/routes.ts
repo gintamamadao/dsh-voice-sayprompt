@@ -11,6 +11,7 @@ import {
   STATUS_ROUTE,
 } from './contexts.js'
 import type {
+  GlossarySessionsRequest,
   LearnResponse,
   ReoptimizeErrorCode,
   ReoptimizeRequest,
@@ -25,6 +26,7 @@ import {
   analyzeRecentConversationsGlossary,
   generateSessionPrompt,
   readLearnRequest,
+  readGlossarySessionsRequest,
   readSessionContextRequest,
   readSessionPromptContext,
   readSessionPromptRequest,
@@ -175,8 +177,27 @@ export function createVoiceContextRoutes(
       methods: ['POST'],
       requestBody: 'buffered',
       async fetch(request: Request): Promise<Response> {
+        let input: GlossarySessionsRequest = {}
         try {
-          const result = await analyzeRecentConversationsGlossary(ctx, readConfig(), request.signal)
+          const raw = await request.text()
+          if (raw.trim() !== '') {
+            const body: unknown = JSON.parse(raw)
+            const parsed = readGlossarySessionsRequest(body)
+            if (parsed === undefined) {
+              return json({ ok: false, code: 'invalid' } satisfies LearnResponse, 400)
+            }
+            input = parsed
+          }
+        } catch {
+          return json({ ok: false, code: 'invalid' } satisfies LearnResponse, 400)
+        }
+        try {
+          const result = await analyzeRecentConversationsGlossary(
+            ctx,
+            readConfig(),
+            request.signal,
+            input.cache ?? [],
+          )
           return json(result)
         } catch (error) {
           if (request.signal.aborted) return new Response(null, { status: 499 })

@@ -13,6 +13,7 @@ import {
 } from '../src/contexts.js'
 import { createVoiceContextRoutes } from '../src/routes.js'
 import { resolveAnalysisTimeoutMs } from '../src/learn.js'
+import { fingerprintSessionMessages } from '../src/fingerprint.js'
 
 function makeContext(reply = '请帮我检查旋涂方案。') {
   const streams: any[] = []
@@ -312,27 +313,36 @@ test('conversation glossary route analyzes up to the five most recent valid conv
   const route = routes.find(item => item.path === GLOSSARY_SESSIONS_ROUTE)!
   const response = await route.fetch(postTo(GLOSSARY_SESSIONS_ROUTE, {}))
   assert.equal(response.status, 200)
-  assert.deepEqual(await response.json(), {
-    ok: true,
-    mode: 'glossary',
-    summary: '来自最近对话的术语',
-    entries: [{ from: '赛普特', to: 'SayPrompt' }, { from: '已有', to: '保留' }],
-  })
+  const body = await response.json() as any
+  assert.equal(body.ok, true)
+  assert.equal(body.mode, 'glossary')
+  assert.equal(body.summary, '来自最近对话的术语')
+  assert.deepEqual(body.entries, [{ from: '赛普特', to: 'SayPrompt' }, { from: '已有', to: '保留' }])
+  assert.equal(body.partial, undefined)
+  assert.equal(body.reused, 0)
+  assert.equal(body.analyzed, 5)
+  assert.deepEqual(body.sessions.map((session: any) => session.sessionId), ['s1', 's2', 's3', 's4', 's5'])
+  for (const session of body.sessions) {
+    assert.match(session.fingerprint, /^sg1:/)
+    assert.equal(typeof session.summary, 'string')
+    assert.ok(Array.isArray(session.entries))
+  }
   assert.deepEqual(readIds, ['s1', 's2', 'blank', 's3', 's4', 's5'])
-  assert.equal(streams.length, 1)
-  assert.match(streams[0].system, /术语表整理助手/)
-  assert.match(streams[0].system, /最近若干个有效对话/)
-  const user = streams[0].messages[0].content[0].text
-  assert.match(user, /<messages>/)
-  assert.match(user, /对话一提到 SayPrompt/)
-  assert.match(user, /对话二旋涂工艺/)
-  assert.match(user, /对话三飞秒激光/)
-  assert.match(user, /对话四 DS H 缩写/)
-  assert.match(user, /对话五低共熔/)
-  assert.match(user, /旧词 => 新词/)
-  assert.doesNotMatch(user, /第六个对话不应进入/)
-  assert.doesNotMatch(user, /子会话不应读取/)
-  assert.doesNotMatch(user, /不应进入提纲分析/)
+  assert.equal(streams.length, 5)
+  const contents = streams.map((stream) => {
+    assert.match(stream.system, /术语表整理助手/)
+    assert.match(stream.system, /最近若干个有效对话/)
+    const user = stream.messages[0].content[0].text as string
+    assert.match(user, /<messages>/)
+    assert.match(user, /旧词 => 新词/)
+    assert.doesNotMatch(user, /第六个对话不应进入/)
+    assert.doesNotMatch(user, /子会话不应读取/)
+    assert.doesNotMatch(user, /不应进入提纲分析/)
+    return user
+  })
+  for (const marker of ['对话一提到 SayPrompt', '对话二旋涂工艺', '对话三飞秒激光', '对话四 DS H 缩写', '对话五低共熔']) {
+    assert.equal(contents.filter(content => content.includes(marker)).length, 1)
+  }
 })
 
 test('conversation glossary route reports no-conversation when no valid session exists', async () => {
@@ -436,6 +446,9 @@ test('conversation glossary reports partial results when one batch fails', async
     summary: '已完成批次',
     entries: [{ from: '误一', to: '正一' }],
     partial: true,
+    reused: 0,
+    analyzed: 0,
+    sessions: [],
   })
 })
 
@@ -458,6 +471,167 @@ test('conversation glossary fails when every batch fails', async () => {
     code: 'model-error',
   })
   assert.equal(streams.length, 2)
+})
+
+test('conversation glossary reuses unchanged cached sessions and only analyzes changed ones', async () => {
+  const records = [
+    { header: { id: 's1', createdAt: 20 } },
+    { header: { id: 's2', createdAt: 10 } },
+  ]
+  const events: Record<string, unknown[]> = {
+    s1: [rawUserEvent(1, '对话一提到 SayPrompt')],
+    s2: [rawUserEvent(1, '对话二旋涂工艺')],
+  }
+  const { ctx, streams } = makeSequencedContext([
+    JSON.stringify({ summary: '新对话摘要', entries: [{ from: '新误', to: '新正' }] }),
+  ])
+  const baseGet = ctx.get
+  ;(ctx as any).get = (name: string) => {
+    if (name === 'sessionQuery') {
+      return {
+        listSessions: async () => records,
+        readSession: async (id: string) => ({ events: events[id] ?? [] }),
+      }
+    }
+    return baseGet(name)
+  }
+  const routes = createVoiceContextRoutes(ctx as any, () => ({ ...DEFAULT_CONFIG, glossary: '旧词 => 新词' }))
+  const route = routes.find(item => item.path === GLOSSARY_SESSIONS_ROUTE)!
+  const s1Messages = [rawUserEvent(1, '对话一提到 SayPrompt')]
+    .map(event => ({ role: 'user' as const, text: String((event.data.content[0] as any).text) }))
+  const cache = [
+    {
+      sessionId: 's1',
+      fingerprint: fingerprintSessionMessages(s1Messages),
+      summary: '旧对话摘要',
+      entries: [{ from: '赛普特', to: 'SayPrompt' }],
+    },
+    {
+      sessionId: 's2',
+      fingerprint: 'sg1:stale',
+      summary: '过期摘要',
+      entries: [{ from: '不应复用', to: '旧结果' }],
+    },
+  ]
+
+  const first = await (await route.fetch(postTo(GLOSSARY_SESSIONS_ROUTE, { cache }))).json() as any
+  assert.equal(first.ok, true)
+  assert.equal(streams.length, 1)
+  assert.match(streams[0].messages[0].content[0].text, /对话二旋涂工艺/)
+  assert.doesNotMatch(streams[0].messages[0].content[0].text, /对话一提到 SayPrompt/)
+  assert.equal(first.reused, 1)
+  assert.equal(first.analyzed, 1)
+  assert.equal(first.partial, undefined)
+  assert.equal(first.summary, '旧对话摘要；新对话摘要')
+  assert.deepEqual(first.entries, [
+    { from: '赛普特', to: 'SayPrompt' },
+    { from: '新误', to: '新正' },
+  ])
+  assert.deepEqual(first.sessions.map((session: any) => session.sessionId), ['s1', 's2'])
+  assert.notEqual(first.sessions[1].fingerprint, 'sg1:stale')
+
+  const second = await (await route.fetch(postTo(GLOSSARY_SESSIONS_ROUTE, { cache: first.sessions }))).json() as any
+  assert.equal(second.ok, true)
+  assert.equal(streams.length, 1)
+  assert.equal(second.reused, 2)
+  assert.equal(second.analyzed, 0)
+  assert.equal(second.summary, first.summary)
+  assert.deepEqual(second.entries, first.entries)
+})
+
+test('conversation glossary caches sessions that produced no suggestions', async () => {
+  const { ctx, streams } = makeContext(JSON.stringify({ summary: '', entries: [] }))
+  const baseGet = ctx.get
+  ;(ctx as any).get = (name: string) => {
+    if (name === 'sessionQuery') {
+      return {
+        listSessions: async () => [{ header: { id: 'empty', createdAt: 1 } }],
+        readSession: async () => ({ events: [rawUserEvent(1, '普通讨论')] }),
+      }
+    }
+    return baseGet(name)
+  }
+  const routes = createVoiceContextRoutes(ctx as any, () => DEFAULT_CONFIG)
+  const route = routes.find(item => item.path === GLOSSARY_SESSIONS_ROUTE)!
+  const first = await (await route.fetch(postTo(GLOSSARY_SESSIONS_ROUTE, {}))).json() as any
+  assert.equal(first.ok, true)
+  assert.equal(streams.length, 1)
+  assert.equal(first.analyzed, 1)
+  assert.equal(first.reused, 0)
+  assert.deepEqual(first.entries, [])
+  assert.equal(first.sessions.length, 1)
+  assert.deepEqual(first.sessions[0].entries, [])
+
+  const second = await (await route.fetch(postTo(GLOSSARY_SESSIONS_ROUTE, { cache: first.sessions }))).json() as any
+  assert.equal(second.ok, true)
+  assert.equal(streams.length, 1)
+  assert.equal(second.reused, 1)
+  assert.equal(second.analyzed, 0)
+  assert.deepEqual(second.entries, [])
+})
+
+test('conversation glossary filters newly saved terms out of cached suggestions', async () => {
+  const records = [{ header: { id: 's1', createdAt: 1 } }]
+  const events = { s1: [rawUserEvent(1, '讨论 SayPrompt')] }
+  const { ctx } = makeContext(JSON.stringify({ summary: '', entries: [] }))
+  const baseGet = ctx.get
+  ;(ctx as any).get = (name: string) => {
+    if (name === 'sessionQuery') {
+      return {
+        listSessions: async () => records,
+        readSession: async () => ({ events: events.s1 }),
+      }
+    }
+    return baseGet(name)
+  }
+  let glossary = ''
+  const routes = createVoiceContextRoutes(ctx as any, () => ({ ...DEFAULT_CONFIG, glossary }))
+  const route = routes.find(item => item.path === GLOSSARY_SESSIONS_ROUTE)!
+  const cache = [{
+    sessionId: 's1',
+    fingerprint: fingerprintSessionMessages([{ role: 'user', text: '讨论 SayPrompt' }]),
+    summary: '摘要',
+    entries: [
+      { from: '赛普特', to: 'SayPrompt' },
+      { from: '飞秒极光', to: '飞秒激光' },
+    ],
+  }]
+  const first = await (await route.fetch(postTo(GLOSSARY_SESSIONS_ROUTE, { cache }))).json() as any
+  assert.equal(first.reused, 1)
+  assert.deepEqual(first.entries, [
+    { from: '赛普特', to: 'SayPrompt' },
+    { from: '飞秒极光', to: '飞秒激光' },
+  ])
+  glossary = '赛普特 => SayPrompt'
+  const second = await (await route.fetch(postTo(GLOSSARY_SESSIONS_ROUTE, { cache: first.sessions }))).json() as any
+  assert.equal(second.reused, 1)
+  assert.deepEqual(second.entries, [{ from: '飞秒极光', to: '飞秒激光' }])
+})
+
+test('learn route passes cached pending suggestions to the model and filters duplicates', async () => {
+  const { ctx, streams } = makeContext(JSON.stringify({
+    summary: '新增术语',
+    entries: [{ from: '旋图', to: '旋涂' }, { from: '新误', to: '新正' }],
+  }))
+  const routes = createVoiceContextRoutes(ctx as any, () => DEFAULT_CONFIG)
+  const learn = routes.find(route => route.path === LEARN_ROUTE)!
+  const sample = { raw: '新误样本', optimized: '新误样本', finalText: '新正样本' }
+  const response = await learn.fetch(postTo(LEARN_ROUTE, {
+    mode: 'glossary',
+    samples: [sample],
+    existingEntries: [{ from: '旋图', to: '旋涂' }],
+  }))
+  assert.deepEqual(await response.json(), {
+    ok: true,
+    mode: 'glossary',
+    summary: '新增术语',
+    entries: [{ from: '新误', to: '新正' }],
+  })
+  assert.equal(streams.length, 1)
+  const user = streams[0].messages[0].content[0].text as string
+  assert.match(user, /<pending_suggestions>/)
+  assert.match(user, /旋图/)
+  assert.match(streams[0].system, /已有待确认建议/)
 })
 
 test('analysis calls use a longer timeout floor than transcript optimization', () => {

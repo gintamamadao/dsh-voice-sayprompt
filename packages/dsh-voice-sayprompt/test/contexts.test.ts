@@ -266,3 +266,40 @@ test('context API preserves the partial glossary flag from batched analysis', as
     partial: true,
   })
 })
+
+test('context API sends the session cache request and preserves cache metadata', async () => {
+  const seen: Array<{ input: unknown; body: unknown }> = []
+  const api = createVoiceContextsApi({
+    fetcher: async (input, init) => {
+      seen.push({ input, body: init?.body === undefined ? undefined : JSON.parse(String(init.body)) })
+      return new Response(JSON.stringify({
+        ok: true,
+        mode: 'glossary',
+        summary: '复用缓存',
+        entries: [{ from: '赛普特', to: 'SayPrompt' }],
+        reused: 2,
+        analyzed: 1,
+        sessions: [
+          { sessionId: 's1', fingerprint: 'sg1:x', summary: '摘要', entries: [{ from: '赛普特', to: 'SayPrompt' }] },
+        ],
+      }), { status: 200 })
+    },
+  })
+  const request = {
+    cache: [
+      { sessionId: 's1', fingerprint: 'sg1:x', summary: '摘要', entries: [{ from: '赛普特', to: 'SayPrompt' }] },
+    ],
+  }
+  assert.deepEqual(await api.glossaryFromSessions(request), {
+    ok: true,
+    mode: 'glossary',
+    summary: '复用缓存',
+    entries: [{ from: '赛普特', to: 'SayPrompt' }],
+    reused: 2,
+    analyzed: 1,
+    sessions: [
+      { sessionId: 's1', fingerprint: 'sg1:x', summary: '摘要', entries: [{ from: '赛普特', to: 'SayPrompt' }] },
+    ],
+  })
+  assert.deepEqual(seen[0], { input: GLOSSARY_SESSIONS_ROUTE, body: request })
+})
