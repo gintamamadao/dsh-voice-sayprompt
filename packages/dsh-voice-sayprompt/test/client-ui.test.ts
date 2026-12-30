@@ -219,6 +219,7 @@ describe('voice optimizer settings page', () => {
     expect(textareas[0].id).toBe('vpo-extra-instructions')
     expect(numberInputs).toHaveLength(3)
     expect(container.querySelector('h2')!.textContent).toBe('title')
+    expect(container.querySelector('.vpo-usage-notice')!.textContent).toBe('usageNotice')
 
     await act(async () => { enabled.click() })
     expect(form.calls).toContainEqual(['enabled', false])

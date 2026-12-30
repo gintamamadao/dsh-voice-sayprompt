@@ -4,6 +4,7 @@
 
 - Rewrite the README as a shorter, task-oriented guide: add explicit steps for opening SayPrompt settings, separate everyday usage from global materials and privacy, and condense configuration and known limitations.
 - Simplify the plugin description shown in DSH and the marketplace entry, and trim verbose in-app hints without changing behavior.
+- Add one visible notice at the top of the SayPrompt settings page stating that prompt processing and optimization (including re-optimization, session notes and glossary suggestions) call the configured model and consume API tokens.
 
 ## 0.5.0 — 2026-12-30
 

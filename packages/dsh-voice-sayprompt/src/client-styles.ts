@@ -3,6 +3,7 @@ export const CSS = `
 .vpo-settings { color: var(--dsw-alias-label-primary); max-width: 760px; padding-bottom: 24px; font-size: 13px; line-height: 1.55; }
 .vpo-settings h2 { font-size: 18px; line-height: 1.3; margin: 0 0 6px; font-weight: 600; }
 .vpo-lead { color: var(--dsw-alias-label-secondary); margin: 0 0 16px; }
+.vpo-usage-notice { margin: -6px 0 14px; padding: 8px 10px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.5; }
 .vpo-card { background: var(--dsw-alias-bg-layer-1); border: 1px solid var(--dsw-alias-border-l1); border-radius: 10px; padding: 14px 16px; margin: 12px 0; }
 .vpo-card h3 { font-size: 14px; margin: 0 0 4px; font-weight: 600; }
 .vpo-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }

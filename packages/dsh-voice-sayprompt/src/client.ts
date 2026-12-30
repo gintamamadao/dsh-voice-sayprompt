@@ -135,6 +135,7 @@ const h = React.createElement
     const ZH: Dictionary = {
       title: 'SayPrompt 设置',
       lead: '官方语音输入完成转写后，用已配置的模型整理成更清晰的 Prompt。修改立即生效。',
+      usageNotice: '注意：Prompt 的整理和优化（包括重新优化、会话资料整理、术语整理）会调用模型并消耗 API Token，费用按你配置的模型计。',
       loading: '正在读取设置…',
       unavailable: '暂时找不到这份设置。请确认插件已启用，然后重新打开设置页。',
       readOnly: '当前配置是只读的。',
@@ -303,6 +304,7 @@ const h = React.createElement
     const EN: Dictionary = {
       title: 'SayPrompt settings',
       lead: 'After official Voice input transcribes, a configured model turns the text into a clearer prompt. Changes apply immediately.',
+      usageNotice: 'Note: prompt processing and optimization (including re-optimization, session notes and glossary suggestions) call your configured model and consume API tokens, billed by that model.',
       loading: 'Loading settings…',
       unavailable: 'These settings are not available. Check that the plugin is enabled, then reopen Settings.',
       readOnly: 'This configuration is read-only.',
@@ -1346,6 +1348,7 @@ const h = React.createElement
         style,
         h('h2', null, t('title')),
         h('p', { className: 'vpo-lead' }, t('lead')),
+        h('p', { className: 'vpo-usage-notice', role: 'note' }, t('usageNotice')),
         notice ? h('div', { className: 'vpo-notice ' + (notice.ok ? 'vpo-ok' : 'vpo-err'), role: 'status' }, notice.text) : null,
         !snap.writable ? h('p', { className: 'vpo-lead vpo-err' }, t('readOnly')) : null,
         h('div', { className: 'vpo-settings-tabs', role: 'tablist', 'aria-label': t('settingsTabsLabel') },
