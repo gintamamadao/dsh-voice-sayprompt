@@ -2,7 +2,14 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 
 import { apply, Config } from '../src/index.js'
-import { REOPTIMIZE_ROUTE, STATUS_ROUTE } from '../src/contexts.js'
+import {
+  GLOSSARY_SESSIONS_ROUTE,
+  LEARN_ROUTE,
+  REOPTIMIZE_ROUTE,
+  SESSION_CONTEXT_ROUTE,
+  SESSION_PROMPT_ROUTE,
+  STATUS_ROUTE,
+} from '../src/contexts.js'
 
 const SELF = 'voice-prompt-optimizer'
 const RAW = '嗯 我想把今天的会议内容整理成待办 就这些'
@@ -186,6 +193,69 @@ test('an optimization error returns the untouched raw transcript', async () => {
   await dispose(world)
 })
 
+test('local sample metadata is omitted by default and attached only when recording is enabled', async () => {
+  const off = makeWorld()
+  apply(off.ctx, {})
+  const offProvider = off.registered.get(SELF)
+  const offResult = await offProvider.transcribe({ audio: new Uint8Array([1]), language: 'zh' }, new AbortController().signal)
+  assert.equal('saypromptSample' in offResult, false)
+  await dispose(off)
+
+  const on = makeWorld()
+  apply(on.ctx, { recordSamples: true })
+  const onProvider = on.registered.get(SELF)
+  const onResult = await onProvider.transcribe({ audio: new Uint8Array([1]), language: 'zh' }, new AbortController().signal)
+  assert.equal(onResult.text, OPTIMIZED)
+  assert.deepEqual(onResult.saypromptSample, { raw: RAW, optimized: true })
+  await dispose(on)
+
+  const failed = makeWorld({ llmError: new Error('model unavailable') })
+  apply(failed.ctx, { recordSamples: true })
+  const failedProvider = failed.registered.get(SELF)
+  const failedResult = await quietly(() =>
+    failedProvider.transcribe({ audio: new Uint8Array([1]), language: 'zh' }, new AbortController().signal))
+  assert.equal(failedResult.text, RAW)
+  assert.deepEqual(failedResult.saypromptSample, { raw: RAW, optimized: false, code: 'model-error' })
+  await dispose(failed)
+
+  const disabled = makeWorld()
+  apply(disabled.ctx, { recordSamples: true, enabled: false })
+  const disabledProvider = disabled.registered.get(SELF)
+  const disabledResult = await disabledProvider.transcribe(
+    { audio: new Uint8Array([1]), language: 'zh' }, new AbortController().signal)
+  assert.equal(disabledResult.text, RAW)
+  assert.equal('saypromptSample' in disabledResult, false)
+  await dispose(disabled)
+})
+
+test('a synced session context is sent to the optimizer for the next transcription only', async () => {
+  const world = makeWorld()
+  apply(world.ctx, { globalPrompt: '全局规则' })
+  const route = world.routes.find(route => route.path === SESSION_CONTEXT_ROUTE)!
+  const response = await route.fetch(new Request(`http://localhost${SESSION_CONTEXT_ROUTE}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      sessionId: 's1',
+      context: { prompt: '会话专用提示', outline: '会话提纲', terms: ['旋涂'] },
+    }),
+  }))
+  assert.deepEqual(await response.json(), { ok: true })
+
+  const provider = world.registered.get(SELF)
+  await provider.transcribe({ audio: new Uint8Array([1]), language: 'zh' }, new AbortController().signal)
+  assert.match(world.calls.llmStream[0].system, /会话专用提示/)
+  const user = world.calls.llmStream[0].messages[0].content[0].text
+  assert.match(user, /<session_outline>/)
+  assert.match(user, /会话提纲/)
+  assert.match(user, /<session_terms>/)
+  assert.match(user, /- 旋涂/)
+
+  await provider.transcribe({ audio: new Uint8Array([1]), language: 'zh' }, new AbortController().signal)
+  assert.doesNotMatch(world.calls.llmStream[1].system, /会话专用提示/)
+  await dispose(world)
+})
+
 test('a recognition error propagates and never reaches the model', async () => {
   const world = makeWorld({ baseError: new Error('recognition failed') })
   apply(world.ctx, {})
@@ -233,12 +303,14 @@ test('exports a settings schema and reads live config changes on the next transc
   await dispose(world)
 })
 
-test('registers the owner route for re-optimizing with selected conversation messages', async () => {
+test('registers the owner routes for status, re-optimize, learning and session context', async () => {
   const world = makeWorld()
   apply(world.ctx, {
     globalPrompt: '面向代码评审',
   })
-  assert.deepEqual(world.routes.map(route => route.path), [STATUS_ROUTE, REOPTIMIZE_ROUTE])
+  assert.deepEqual(world.routes.map(route => route.path), [
+    STATUS_ROUTE, REOPTIMIZE_ROUTE, LEARN_ROUTE, GLOSSARY_SESSIONS_ROUTE, SESSION_PROMPT_ROUTE, SESSION_CONTEXT_ROUTE,
+  ])
 
   const statusRoute = world.routes.find(route => route.path === STATUS_ROUTE)
   const statusResponse = await statusRoute.fetch(new Request(`http://localhost${STATUS_ROUTE}`))
@@ -250,12 +322,11 @@ test('registers the owner route for re-optimizing with selected conversation mes
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       text: '帮我看下旋图的方案',
-      messages: [{ role: 'assistant', text: '上一条回复在讨论旋涂工艺。' }],
     }),
   }))
   assert.deepEqual(await response.json(), { ok: true, text: OPTIMIZED })
   assert.match(world.calls.llmStream.at(-1).system, /面向代码评审/)
-  assert.match(world.calls.llmStream.at(-1).messages[0].content[0].text, /上一条回复在讨论旋涂工艺。/)
+  assert.match(world.calls.llmStream.at(-1).messages[0].content[0].text, /帮我看下旋图的方案/)
 
   await dispose(world)
   assert.equal(world.routes.length, 0)

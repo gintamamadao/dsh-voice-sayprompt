@@ -4,7 +4,7 @@ import { buildSystemPrompt, buildUserContent } from './prompts.js'
 import { missingProtectedTokens } from './fidelity.js'
 import { applyGlossary, glossaryHint } from './glossary.js'
 import type { VoiceConfig } from './config.js'
-import type { ReoptimizeMessage } from './contexts.js'
+import type { SessionPromptContext } from './contexts.js'
 
 const LOG_PREFIX = '[voice-prompt-optimizer]'
 
@@ -35,8 +35,8 @@ export interface VoiceOptimizerContext {
 }
 
 export interface OptimizeOptions {
-  /** Historical conversation messages selected for this pass (from the popup). */
-  messages?: readonly ReoptimizeMessage[]
+  /** Session-scoped prompt, outline and terms for this pass only. */
+  sessionPrompt?: SessionPromptContext
   /** Explicit re-optimization should run even for short text. */
   bypassMinChars?: boolean
 }
@@ -175,10 +175,17 @@ export async function optimizeTranscriptResult(
 
   try {
     const prepared = await ctx.llm.prepareCall(route, callSignal)
+    const sessionContext = options.sessionPrompt
     const stream = prepared.stream({
       ...prepared.config,
-      messages: [{ role: 'user', content: [{ type: 'text', text: buildUserContent(trimmed, options.messages ?? []) }] }],
-      system: buildSystemPrompt(config.style, config.extraInstructions, glossaryHint(config.glossary), config.globalPrompt),
+      messages: [{ role: 'user', content: [{ type: 'text', text: buildUserContent(trimmed, sessionContext) }] }],
+      system: buildSystemPrompt(
+        config.style,
+        config.extraInstructions,
+        glossaryHint(config.glossary),
+        config.globalPrompt,
+        sessionContext?.prompt ?? '',
+      ),
       signal: callSignal,
     })
     const candidate = await collectModelText(stream)

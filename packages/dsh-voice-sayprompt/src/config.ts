@@ -19,6 +19,7 @@ export interface VoiceConfig {
   globalPrompt: string
   glossary: string
   fidelityCheck: boolean
+  recordSamples: boolean
 }
 
 export const DEFAULT_PROVIDER_ID = 'voice-prompt-optimizer'
@@ -39,6 +40,7 @@ export const DEFAULT_CONFIG: Readonly<VoiceConfig> = Object.freeze({
   globalPrompt: '',
   glossary: '',
   fidelityCheck: true,
+  recordSamples: false,
 })
 
 const STYLES: ReadonlySet<string> = new Set<OptimizationStyle>(['prompt', 'polish'])
@@ -88,6 +90,7 @@ export const Config = z.object({
   globalPrompt: z.string().default('').volatile(),
   glossary: z.string().default('').volatile(),
   fidelityCheck: z.boolean().default(true).volatile(),
+  recordSamples: z.boolean().default(false).volatile(),
 })
 
 /**
@@ -127,5 +130,6 @@ export function normalizeConfig(raw: unknown): VoiceConfig {
       : '',
     glossary: text(value('glossary')).slice(0, 4000),
     fidelityCheck: value('fidelityCheck') !== false,
+    recordSamples: value('recordSamples') === true,
   }
 }

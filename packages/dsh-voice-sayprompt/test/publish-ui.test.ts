@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { apply } from '../src/client.js'
 import type { PublishController, PublishState } from '../src/publish.js'
+import { saveSessionPromptProfile } from '../src/session-profiles.js'
 
 ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -93,7 +94,13 @@ async function flush(): Promise<void> {
   await act(async () => {
     await Promise.resolve()
     await Promise.resolve()
+    await Promise.resolve()
   })
+}
+
+function buttonByText(root: ParentNode, text: string): HTMLButtonElement | undefined {
+  return Array.from(root.querySelectorAll<HTMLButtonElement>('button'))
+    .find(button => button.textContent === text)
 }
 
 afterEach(async () => {
@@ -102,6 +109,7 @@ afterEach(async () => {
     container.remove()
   }
   document.body.innerHTML = ''
+  localStorage.clear()
 })
 
 describe('publish dialog registration', () => {
@@ -138,7 +146,7 @@ describe('publish dialog UI', () => {
     expect(document.querySelector('.vpo-publish-mask')).toBeNull()
     expect(dialog!.getAttribute('aria-label')).toBe('publishWorkingTitle')
     expect(dialog!.querySelector('.vpo-publish-title')!.textContent).toBe('publishWorkingTitle')
-    expect(dialog!.textContent).toContain('publishWorkingHint')
+    expect(dialog!.querySelector('.vpo-info-btn')?.getAttribute('title')).toBe('publishWorkingHint')
     expect(dialog!.querySelector('[role="progressbar"]')).not.toBeNull()
     expect(document.activeElement).not.toBe(dialog)
 
@@ -162,7 +170,7 @@ describe('publish dialog UI', () => {
 
     const dialog = document.querySelector<HTMLDivElement>('.vpo-publish-dialog')!
     expect(dialog.querySelector('.vpo-publish-title')!.textContent).toBe('publishReadyTitle')
-    expect(dialog.textContent).toContain('publishReadyHint')
+    expect(dialog.querySelector('.vpo-info-btn')?.getAttribute('title')).toBe('publishReadyHint')
     const editor = dialog.querySelector<HTMLTextAreaElement>('textarea.vpo-publish-editor')!
     expect(editor).not.toBeNull()
     expect(editor.value).toBe('帮我整理一下会议纪要。')
@@ -249,7 +257,6 @@ describe('publish dialog UI', () => {
     const { overlay } = loadRegistration()
     const controller = makeController({ phase: 'ready', hidden: false, sessionId: 's1', text: '原文' })
     const api = {
-      list: vi.fn(async () => ({ ok: true as const, messages: [] })),
       reoptimize: vi.fn(),
     }
     await render(overlay.component, { t: (key: string) => key, publish: controller, contextsApi: api })
@@ -325,10 +332,6 @@ describe('publish dialog UI', () => {
     const { overlay } = loadRegistration()
     const controller = makeController({ phase: 'ready', hidden: false, sessionId: 's1', text: '原文', fullDraft: true })
     const api = {
-      list: vi.fn(async () => ({
-        ok: true as const,
-        messages: [{ id: 'msg-1', seq: 1, role: 'user' as const, text: '历史消息', time: 101 }],
-      })),
       reoptimize: vi.fn(),
     }
     await render(overlay.component, { t: (key: string) => key, publish: controller, contextsApi: api })
@@ -341,7 +344,12 @@ describe('publish dialog UI', () => {
     expect(body.contains(actions)).toBe(false)
     expect(actions.parentElement).toBe(dialog)
     expect(body.contains(dialog.querySelector('textarea.vpo-publish-editor'))).toBe(true)
-    expect(body.contains(dialog.querySelector('.vpo-publish-context-list'))).toBe(true)
+    const chip = dialog.querySelector<HTMLButtonElement>('.vpo-session-chip')!
+    expect(chip).not.toBeNull()
+    expect(chip.textContent).toBe('publishSessionChip')
+    expect(dialog.querySelector('.vpo-publish-learn')).toBeNull()
+    expect(dialog.querySelector('.vpo-publish-details')).toBeNull()
+    expect(dialog.querySelector('.vpo-publish-text-actions')!.contains(chip)).toBe(true)
     const confirm = Array.from(actions.querySelectorAll<HTMLButtonElement>('button'))
       .find((button) => button.textContent === 'publishConfirm')
     const later = Array.from(actions.querySelectorAll<HTMLButtonElement>('button'))
@@ -354,7 +362,10 @@ describe('publish dialog UI', () => {
     expect(style).toContain('overflow: hidden;')
     expect(style).toContain('.vpo-publish-body { display: flex; flex-direction: column; gap: 12px; min-height: 0; flex: 0 1 auto; overflow-y: auto;')
     expect(style).toContain('.vpo-publish-actions { display: flex; flex: none; justify-content: flex-end;')
-    expect(style).toContain('.vpo-publish-context-list { display: flex; flex-direction: column; gap: 4px; max-height: 88px;')
+    expect(style).toContain('.vpo-publish-inline-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 8px;')
+    expect(style).not.toContain('.vpo-publish-context-list')
+    expect(style).not.toContain('.vpo-publish-learn')
+    expect(style).not.toContain('.vpo-publish-details')
     expect(style).toContain('min-height: 96px; max-height: 200px;')
   })
 
@@ -478,80 +489,14 @@ describe('publish dialog UI', () => {
     expect(document.querySelector('.vpo-publish-root')).toBeNull()
   })
 
-  it('loads current conversation messages, supports multi-select, and re-optimizes with selected messages', async () => {
-    const { overlay } = loadRegistration()
-    const controller = makeController({
-      phase: 'ready', hidden: false, sessionId: 's1', text: '帮我看下旋图的方案',
-    })
-    const api = {
-      list: vi.fn(async (_sessionId?: string, _signal?: AbortSignal) => ({
-        ok: true as const,
-        messages: [
-          { id: 'msg-1', seq: 1, role: 'user' as const, text: '我们刚才在讨论旋涂工艺。', time: 101 },
-          { id: 'msg-2', seq: 2, role: 'assistant' as const, text: '旋图是旋涂的误识别。', time: 102 },
-        ],
-      })),
-      reoptimize: vi.fn(async (_request: {
-        text: string
-        messages: Array<{ role: string; text: string }>
-      }) => ({
-        ok: true as const,
-        text: '请帮我检查旋涂方案。',
-      })),
-    }
-    await render(overlay.component, { t: (key: string) => key, publish: controller, contextsApi: api })
-    await flush()
-
-    expect(api.list).toHaveBeenCalledTimes(1)
-    const list = document.querySelector('.vpo-publish-context-list')
-    expect(list).not.toBeNull()
-    expect(api.list.mock.calls[0][0]).toBe('s1')
-    expect(document.body.textContent).toContain('publishContextRoleUser')
-    expect(document.body.textContent).toContain('publishContextRoleAssistant')
-    expect(document.body.textContent).toContain('我们刚才在讨论旋涂工艺。')
-    expect(document.body.textContent).toContain('旋图是旋涂的误识别。')
-    const checkboxes = Array.from(document.querySelectorAll<HTMLInputElement>('.vpo-context-option input[type="checkbox"]'))
-    expect(checkboxes).toHaveLength(2)
-    const reoptimizeButton = Array.from(document.querySelectorAll<HTMLButtonElement>('button'))
-      .find((button) => button.textContent === 'publishReoptimize')!
-    expect(reoptimizeButton).toBeDefined()
-    expect(reoptimizeButton.disabled).toBe(true)
-
-    await act(async () => {
-      checkboxes[0].click()
-      checkboxes[1].click()
-    })
-    expect(reoptimizeButton.disabled).toBe(false)
-    await act(async () => { reoptimizeButton.click() })
-    await flush()
-
-    expect(api.reoptimize).toHaveBeenCalledTimes(1)
-    expect(api.reoptimize.mock.calls[0][0]).toEqual({
-      text: '帮我看下旋图的方案',
-      messages: [
-        { role: 'user', text: '我们刚才在讨论旋涂工艺。' },
-        { role: 'assistant', text: '旋图是旋涂的误识别。' },
-      ],
-    })
-    const editor = document.querySelector<HTMLTextAreaElement>('textarea.vpo-publish-editor')!
-    expect(editor.value).toBe('请帮我检查旋涂方案。')
-    expect(document.body.textContent).toContain('publishReoptimizeDone')
-    expect(controller.confirm).not.toHaveBeenCalled()
-
-    await act(async () => { checkboxes[0].click() })
-    expect(document.body.textContent).not.toContain('publishReoptimizeDone')
-  })
-
-  it('re-optimizes the entire current text directly without selecting conversation messages', async () => {
+  it('re-optimizes the entire current text directly', async () => {
     const { overlay } = loadRegistration()
     const controller = makeController({
       phase: 'ready', hidden: false, sessionId: 's1', text: '原有草稿加上语音转写',
     })
     const api = {
-      list: vi.fn(async () => ({ ok: true as const, messages: [] })),
       reoptimize: vi.fn(async (_request: {
         text: string
-        messages: Array<{ role: string; text: string }>
       }) => ({
         ok: true as const,
         text: '整体优化后的完整文本',
@@ -568,7 +513,6 @@ describe('publish dialog UI', () => {
     expect(api.reoptimize).toHaveBeenCalledTimes(1)
     expect(api.reoptimize.mock.calls[0][0]).toEqual({
       text: '原有草稿加上语音转写',
-      messages: [],
     })
     const editor = document.querySelector<HTMLTextAreaElement>('textarea.vpo-publish-editor')!
     expect(editor.value).toBe('整体优化后的完整文本')
@@ -582,21 +526,13 @@ describe('publish dialog UI', () => {
       phase: 'ready', hidden: false, sessionId: 's1', text: '原文内容',
     })
     const api = {
-      list: vi.fn(async () => ({
-        ok: true as const,
-        messages: [{ id: 'msg-1', seq: 1, role: 'assistant' as const, text: '上一条回复', time: 101 }],
-      })),
       reoptimize: vi.fn(async () => ({ ok: false as const, code: 'timeout' as const })),
     }
     await render(overlay.component, { t: (key: string) => key, publish: controller, contextsApi: api })
     await flush()
-    const checkbox = document.querySelector<HTMLInputElement>('.vpo-context-option input[type="checkbox"]')!
     const reoptimizeButton = Array.from(document.querySelectorAll<HTMLButtonElement>('button'))
-      .find((button) => button.textContent === 'publishReoptimize')!
-    await act(async () => {
-      checkbox.click()
-      reoptimizeButton.click()
-    })
+      .find((button) => button.textContent === 'publishReoptimizeDirect')!
+    await act(async () => { reoptimizeButton.click() })
     await flush()
     const editor = document.querySelector<HTMLTextAreaElement>('textarea.vpo-publish-editor')!
     expect(editor.value).toBe('原文内容')
@@ -607,33 +543,247 @@ describe('publish dialog UI', () => {
     expect(controller.confirm).not.toHaveBeenCalled()
   })
 
-  it('shows an empty hint when the current conversation has no messages', async () => {
+  it('opens the session notes dialog from the chip, shows saved tabs, and closes without dismissing the panel', async () => {
     const { overlay } = loadRegistration()
-    const controller = makeController({
-      phase: 'ready', hidden: false, sessionId: 's1', text: '文本',
-    })
-    const emptyApi = {
-      list: vi.fn(async () => ({ ok: true as const, messages: [] })),
+    expect(saveSessionPromptProfile({
+      sessionId: 's1',
+      updatedAt: '2026-12-29T16:00:00.000Z',
+      summary: '之前整理的结果',
+      outline: '已保存的会话提纲：确认旋涂方案',
+      terms: ['旋涂', 'SayPrompt'],
+      prompt: '已保存的当前会话专用 Prompt',
+    })).toBe(true)
+    const controller = makeController({ phase: 'ready', hidden: false, sessionId: 's1', text: '原文', fullDraft: true })
+    const api = {
       reoptimize: vi.fn(),
+      sessionPrompt: vi.fn(),
+      syncSessionContext: vi.fn(),
+      learn: vi.fn(),
     }
-    await render(overlay.component, { t: (key: string) => key, publish: controller, contextsApi: emptyApi })
+    await render(overlay.component, { t: (key: string) => key, publish: controller, contextsApi: api })
     await flush()
-    expect(document.body.textContent).toContain('publishContextsEmpty')
-    expect(Array.from(document.querySelectorAll('button')).some((button) => button.textContent === 'publishReoptimize')).toBe(false)
+
+    const main = document.querySelector<HTMLDivElement>('.vpo-publish-dialog')!
+    expect(main.textContent).not.toContain('publishLearnTitle')
+    expect(main.querySelector('.vpo-publish-learn')).toBeNull()
+    const chip = main.querySelector<HTMLButtonElement>('.vpo-session-chip')!
+    expect(chip).not.toBeNull()
+    expect(chip.textContent).toBe('publishSessionChip')
+    expect(chip.getAttribute('title')).toBe('publishSessionChipConfigured')
+    expect(chip.querySelector('.vpo-session-chip-dot')!.classList.contains('is-configured')).toBe(true)
+
+    await act(async () => { chip.click() })
+    await flush()
+    const dialog = document.querySelector<HTMLDivElement>('.vpo-session-dialog')!
+    expect(dialog).not.toBeNull()
+    expect(document.querySelector('.vpo-publish-dialog')).toBeNull()
+    expect(dialog.getAttribute('aria-label')).toBe('publishSessionDialogTitle')
+    expect(dialog.textContent).toContain('publishSessionEyebrow')
+    expect(dialog.textContent).toContain('publishSessionBadgeConfigured')
+    expect(dialog.querySelector('.vpo-publish-summary')!.textContent).toContain('之前整理的结果')
+    expect(dialog.querySelector('.vpo-session-tab.active')!.textContent).toBe('publishSessionTabOutline')
+    expect(dialog.querySelector('.vpo-session-panel')!.textContent).toContain('已保存的会话提纲：确认旋涂方案')
+
+    const tabButton = (text: string): HTMLButtonElement =>
+      Array.from(dialog.querySelectorAll<HTMLButtonElement>('.vpo-session-tab'))
+        .find(button => button.textContent === text)!
+    await act(async () => { tabButton('publishSessionTabTerms').click() })
+    expect(dialog.querySelector('.vpo-session-panel')!.textContent).toContain('旋涂')
+    expect(dialog.querySelector('.vpo-session-panel')!.textContent).toContain('SayPrompt')
+    await act(async () => { tabButton('publishSessionTabPrompt').click() })
+    expect(dialog.querySelector('.vpo-session-panel')!.textContent).toContain('已保存的当前会话专用 Prompt')
+
+    const footerButtons = Array.from(dialog.querySelectorAll<HTMLButtonElement>('.vpo-session-foot-actions button'))
+    expect(footerButtons.map(button => button.textContent)).toEqual(['publishSessionRegenerate', 'publishSessionApply'])
+    expect(footerButtons[1].disabled).toBe(false)
+    expect(dialog.querySelector('.vpo-session-foot')!.textContent).toContain('publishSessionDialogHint')
+
+    await act(async () => { buttonByText(dialog, 'publishSessionClose')!.click() })
+    await flush()
+    expect(document.querySelector('.vpo-session-dialog')).toBeNull()
+    expect(document.querySelector('.vpo-publish-dialog')).not.toBeNull()
+    expect(document.activeElement).toBe(document.querySelector('.vpo-session-chip'))
+    expect(controller.dismiss).not.toHaveBeenCalled()
   })
 
-  it('shows a readable error when conversation messages cannot be read', async () => {
+  it('organizes the current session inside the dialog, previews tabs, applies and syncs, then uses it for re-optimization', async () => {
     const { overlay } = loadRegistration()
-    const controller = makeController({
-      phase: 'ready', hidden: false, sessionId: 's1', text: '文本',
-    })
-    const failedApi = {
-      list: vi.fn(async () => ({ ok: false as const, code: 'no-session' as const })),
-      reoptimize: vi.fn(),
+    const controller = makeController({ phase: 'ready', hidden: false, sessionId: 's1', text: '原文', fullDraft: true })
+    const api = {
+      reoptimize: vi.fn(async () => ({ ok: true as const, text: '重新优化后的文本' })),
+      sessionPrompt: vi.fn(async () => ({
+        ok: true as const,
+        summary: '会话围绕旋涂方案展开',
+        outline: '1. 目标\n2. 待办',
+        terms: ['旋涂', 'SayPrompt'],
+        prompt: '当前会话专用提示',
+      })),
+      syncSessionContext: vi.fn(async () => ({ ok: true as const })),
+      learn: vi.fn(),
     }
-    await render(overlay.component, { t: (key: string) => key, publish: controller, contextsApi: failedApi })
+    await render(overlay.component, { t: (key: string) => key, publish: controller, contextsApi: api })
     await flush()
-    expect(document.body.textContent).toContain('publishContextsFailed')
-    expect(document.body.textContent).toContain('publishContextsRetry')
+
+    const chip = document.querySelector<HTMLButtonElement>('.vpo-session-chip')!
+    expect(chip.getAttribute('title')).toBe('publishSessionChipMissing')
+    expect(chip.querySelector('.vpo-session-chip-dot')!.classList.contains('is-configured')).toBe(false)
+    await act(async () => { chip.click() })
+    await flush()
+    let dialog = document.querySelector<HTMLDivElement>('.vpo-session-dialog')!
+    expect(dialog).not.toBeNull()
+    expect(dialog.querySelector('.vpo-session-empty')!.textContent).toBe('publishSessionEmpty')
+    expect(buttonByText(dialog, 'publishSessionApply')!.disabled).toBe(true)
+    expect(api.sessionPrompt).not.toHaveBeenCalled()
+
+    await act(async () => { buttonByText(dialog, 'publishSessionAction')!.click() })
+    await flush()
+    dialog = document.querySelector<HTMLDivElement>('.vpo-session-dialog')!
+    expect(api.sessionPrompt).toHaveBeenCalledWith({ sessionId: 's1' }, expect.any(AbortSignal))
+    expect(dialog.querySelector('.vpo-session-preview-note')!.textContent).toBe('publishSessionPreviewNote')
+    expect(dialog.querySelector('.vpo-publish-summary')!.textContent).toContain('会话围绕旋涂方案展开')
+    expect(dialog.querySelector('.vpo-session-panel')!.textContent).toContain('1. 目标')
+    expect(dialog.querySelector('.vpo-session-badge')!.textContent).toBe('publishSessionBadgeMissing')
+
+    const tabButton = (text: string): HTMLButtonElement =>
+      Array.from(dialog.querySelectorAll<HTMLButtonElement>('.vpo-session-tab'))
+        .find(button => button.textContent === text)!
+    await act(async () => { tabButton('publishSessionTabTerms').click() })
+    expect(dialog.querySelector('.vpo-session-panel')!.textContent).toContain('旋涂')
+    expect(dialog.querySelector('.vpo-session-panel')!.textContent).toContain('SayPrompt')
+    await act(async () => { tabButton('publishSessionTabPrompt').click() })
+    expect(dialog.querySelector('.vpo-session-panel')!.textContent).toContain('当前会话专用提示')
+    expect(localStorage.getItem('voice-prompt-optimizer:session-prompts:v1')).toBeNull()
+
+    await act(async () => { buttonByText(dialog, 'publishSessionApply')!.click() })
+    await flush()
+    dialog = document.querySelector<HTMLDivElement>('.vpo-session-dialog')!
+    expect(api.syncSessionContext).toHaveBeenCalledWith({
+      sessionId: 's1',
+      context: {
+        prompt: '当前会话专用提示',
+        outline: '1. 目标\n2. 待办',
+        terms: ['旋涂', 'SayPrompt'],
+      },
+    })
+    expect(localStorage.getItem('voice-prompt-optimizer:session-prompts:v1')).toContain('当前会话专用提示')
+    expect(dialog.textContent).toContain('publishSessionApplied')
+    expect(dialog.querySelector('.vpo-session-preview-note')).toBeNull()
+    expect(dialog.querySelector('.vpo-session-badge')!.textContent).toBe('publishSessionBadgeConfigured')
+    expect(buttonByText(dialog, 'publishSessionRegenerate')).toBeDefined()
+
+    await act(async () => { buttonByText(dialog, 'publishSessionClose')!.click() })
+    await flush()
+    const main = document.querySelector<HTMLDivElement>('.vpo-publish-dialog')!
+    const mainChip = main.querySelector<HTMLButtonElement>('.vpo-session-chip')!
+    expect(mainChip.getAttribute('title')).toBe('publishSessionChipConfigured')
+    expect(mainChip.querySelector('.vpo-session-chip-dot')!.classList.contains('is-configured')).toBe(true)
+
+    await act(async () => { buttonByText(main, 'publishReoptimizeDirect')!.click() })
+    await flush()
+    expect(api.reoptimize).toHaveBeenCalledWith({
+      text: '原文',
+      sessionPrompt: {
+        prompt: '当前会话专用提示',
+        outline: '1. 目标\n2. 待办',
+        terms: ['旋涂', 'SayPrompt'],
+      },
+    }, expect.any(AbortSignal))
   })
+
+  it('closes the session dialog with Escape before dismissing the completion panel', async () => {
+    const { overlay } = loadRegistration()
+    const controller = makeController({ phase: 'ready', hidden: false, sessionId: 's1', text: '原文', fullDraft: true })
+    const api = {
+      reoptimize: vi.fn(),
+      sessionPrompt: vi.fn(),
+      syncSessionContext: vi.fn(),
+    }
+    await render(overlay.component, { t: (key: string) => key, publish: controller, contextsApi: api })
+    await flush()
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('.vpo-session-chip')!.click()
+    })
+    await flush()
+    const sessionDialog = document.querySelector<HTMLDivElement>('.vpo-session-dialog')!
+    expect(document.activeElement).toBe(sessionDialog)
+    await act(async () => {
+      sessionDialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    await flush()
+    expect(document.querySelector('.vpo-session-dialog')).toBeNull()
+    expect(document.querySelector('.vpo-publish-dialog')).not.toBeNull()
+    expect(controller.dismiss).not.toHaveBeenCalled()
+
+    await act(async () => {
+      document.querySelector<HTMLDivElement>('.vpo-publish-dialog')!
+        .dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    expect(controller.dismiss).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows a localized error when organizing the current session fails', async () => {
+    const { overlay } = loadRegistration()
+    const controller = makeController({ phase: 'ready', hidden: false, sessionId: 's1', text: '原文', fullDraft: true })
+    const api = {
+      reoptimize: vi.fn(),
+      sessionPrompt: vi.fn(async () => ({ ok: false as const, code: 'no-route' as const })),
+      syncSessionContext: vi.fn(),
+    }
+    await render(overlay.component, { t: (key: string) => key, publish: controller, contextsApi: api })
+    await flush()
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('.vpo-session-chip')!.click()
+    })
+    await flush()
+    let dialog = document.querySelector<HTMLDivElement>('.vpo-session-dialog')!
+    await act(async () => { buttonByText(dialog, 'publishSessionAction')!.click() })
+    await flush()
+    dialog = document.querySelector<HTMLDivElement>('.vpo-session-dialog')!
+    expect(dialog.textContent).toContain('publishLearnFailedNoRoute')
+    expect(dialog.querySelector('.vpo-session-empty')).not.toBeNull()
+    expect(buttonByText(dialog, 'publishSessionApply')!.disabled).toBe(true)
+    expect(api.syncSessionContext).not.toHaveBeenCalled()
+  })
+
+  it('disables the session chip when there is no active session', async () => {
+    const { overlay } = loadRegistration()
+    const controller = makeController({ phase: 'ready', hidden: false, text: '原文', fullDraft: true })
+    await render(overlay.component, { t: (key: string) => key, publish: controller, contextsApi: { reoptimize: vi.fn() } })
+    await flush()
+    const chip = document.querySelector<HTMLButtonElement>('.vpo-session-chip')!
+    expect(chip.disabled).toBe(true)
+    expect(chip.getAttribute('title')).toBe('publishSessionUnavailable')
+  })
+
+  it('cancels an in-flight session organization when the dialog is closed', async () => {
+    const { overlay } = loadRegistration()
+    const controller = makeController({ phase: 'ready', hidden: false, sessionId: 's1', text: '原文', fullDraft: true })
+    let received: AbortSignal | undefined
+    const api = {
+      reoptimize: vi.fn(),
+      sessionPrompt: vi.fn((_request: unknown, signal?: AbortSignal) => new Promise((_resolve, reject) => {
+        received = signal
+        signal?.addEventListener('abort', () => reject(new Error('aborted')))
+      })),
+      syncSessionContext: vi.fn(),
+    }
+    await render(overlay.component, { t: (key: string) => key, publish: controller, contextsApi: api })
+    await flush()
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('.vpo-session-chip')!.click()
+    })
+    await flush()
+    await act(async () => { buttonByText(document, 'publishSessionAction')!.click() })
+    await flush()
+    expect(received).toBeDefined()
+    const dialog = document.querySelector<HTMLDivElement>('.vpo-session-dialog')!
+    expect(dialog.querySelector('[role="progressbar"]')).not.toBeNull()
+    await act(async () => { buttonByText(dialog, 'publishSessionClose')!.click() })
+    await flush()
+    expect(received!.aborted).toBe(true)
+    expect(document.querySelector('.vpo-session-dialog')).toBeNull()
+    expect(document.querySelector('.vpo-publish-dialog')).not.toBeNull()
+    expect(controller.dismiss).not.toHaveBeenCalled()
+  })
+
 })

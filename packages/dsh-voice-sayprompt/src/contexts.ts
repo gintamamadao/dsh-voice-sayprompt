@@ -1,37 +1,42 @@
 /**
- * Reference messages selected from the current conversation.
- *
- * The completion popup reads the Session event window on the Client and lets
- * the user pick recent user/assistant text messages. Only the selected message
- * text travels to the Host for the extra optimization pass.
+ * Shared contracts for the completion panel's session and glossary analysis.
  */
 
-export const MAX_CONTEXT_MESSAGES = 20
-export const MAX_CONTEXT_MESSAGE_CHARS = 12000
-export const MAX_CONTEXT_TOTAL_CHARS = 30000
 export const MAX_REOPTIMIZE_TEXT_CHARS = 30000
 
 export const REOPTIMIZE_ROUTE = '/api/voice-prompt-optimizer/reoptimize'
 export const STATUS_ROUTE = '/api/voice-prompt-optimizer/status'
+export const LEARN_ROUTE = '/api/voice-prompt-optimizer/learn'
+export const GLOSSARY_SESSIONS_ROUTE = '/api/voice-prompt-optimizer/glossary-from-sessions'
+export const SESSION_PROMPT_ROUTE = '/api/voice-prompt-optimizer/session-prompt'
+export const SESSION_CONTEXT_ROUTE = '/api/voice-prompt-optimizer/session-context'
 
-export type ConversationContextRole = 'user' | 'assistant'
+export const MAX_LEARN_SAMPLES = 30
+export const MAX_LEARN_FIELD_CHARS = 4000
+export const MAX_LEARN_TOTAL_CHARS = 120_000
+export const MAX_GLOSSARY_SUGGESTIONS = 30
+export const MAX_SESSION_MESSAGES = 200
+export const MAX_SESSION_MESSAGE_CHARS = 20000
+export const MAX_SESSION_TOTAL_CHARS = 120000
+export const MAX_SESSION_OUTLINE_CHARS = 8000
+export const MAX_SESSION_TERMS = 50
+export const MAX_SESSION_TERM_CHARS = 300
+export const MAX_SESSION_PROMPT_CHARS = 4000
 
-export interface ConversationContextMessage {
+export type ConversationRole = 'user' | 'assistant'
+
+export interface ConversationMessage {
   id: string
   seq: number
-  role: ConversationContextRole
+  role: ConversationRole
   text: string
   time?: number
 }
 
-export interface ReoptimizeMessage {
-  role: ConversationContextRole
-  text: string
-}
-
 export interface ReoptimizeRequest {
   text: string
-  messages: ReoptimizeMessage[]
+  /** Optional session-scoped outline, terms and prompt. */
+  sessionPrompt?: SessionPromptContext
 }
 
 export type ReoptimizeErrorCode =
@@ -55,6 +60,78 @@ export interface VoiceStatusResponse {
   providerId: string
 }
 
+export type LearnMode = 'glossary'
+
+export interface LearnSample {
+  raw: string
+  optimized: string
+  finalText?: string
+  createdAt?: string
+}
+
+export interface LearnRequest {
+  mode: LearnMode
+  samples: LearnSample[]
+}
+
+export interface GlossarySuggestion {
+  from: string
+  to: string
+}
+
+export interface SessionPromptContext {
+  prompt: string
+  outline: string
+  terms: string[]
+}
+
+export interface SessionPromptProfile extends SessionPromptContext {
+  sessionId: string
+  summary?: string
+  updatedAt: string
+}
+
+export interface SessionPromptRequest {
+  sessionId: string
+}
+
+export type SessionPromptResponse =
+  | ({ ok: true; summary: string } & SessionPromptContext)
+  | { ok: false; code: LearnErrorCode }
+
+export interface SessionContextRequest {
+  sessionId: string
+  context: SessionPromptContext | null
+}
+
+export type SessionContextResponse = { ok: true } | { ok: false; code: LearnErrorCode }
+
+/** In-memory slot set by the Client right before one SayPrompt transcription. */
+export interface SessionContextRegistry {
+  active?: SessionPromptContext & { sessionId: string }
+}
+
+export type LearnSuggestion =
+  | ({ mode: 'session'; summary: string } & SessionPromptContext)
+  | { mode: 'glossary'; summary: string; entries: GlossarySuggestion[] }
+
+export type LearnErrorCode =
+  | 'invalid'
+  | 'no-route'
+  | 'timeout'
+  | 'model-error'
+  | 'empty-output'
+  | 'bad-output'
+  | 'too-long'
+  | 'config-unavailable'
+  | 'save-failed'
+  | 'no-conversation'
+  | 'network'
+
+export type LearnResponse =
+  | { ok: true; mode: 'glossary'; summary: string; entries: GlossarySuggestion[]; partial?: boolean }
+  | { ok: false; code: LearnErrorCode }
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
@@ -76,7 +153,7 @@ function extractText(content: unknown): string {
   return parts.join('\n').trim()
 }
 
-function messageOf(event: Record<string, unknown>): { role: ConversationContextRole; text: string } | undefined {
+function messageOf(event: Record<string, unknown>): { role: ConversationRole; text: string } | undefined {
   const data = event.data
   if (!isRecord(data)) return undefined
   if (event.type === 'user/message') {
@@ -95,15 +172,29 @@ function messageOf(event: Record<string, unknown>): { role: ConversationContextR
   return undefined
 }
 
-/**
- * Derive recent user/assistant text messages from the Client's current
- * Session event window. Transient chunks, tool activity, reasoning, images and
- * injected context are excluded. Surface replacement removes the superseded
- * messages before newer ones are added.
- */
-export function extractConversationMessages(entries: unknown): ConversationContextMessage[] {
+/** Full text of direct human messages in a batch of appended session entries. */
+export function extractSentUserMessages(entries: unknown): Array<{ seq: number; text: string }> {
   if (!Array.isArray(entries)) return []
-  const active = new Map<number, ConversationContextMessage>()
+  const messages: Array<{ seq: number; text: string }> = []
+  for (const entry of entries) {
+    if (!isRecord(entry) || entry.type !== 'event') continue
+    const event = entry.event
+    if (!isRecord(event) || event.type !== 'user/message') continue
+    const seq = event.seq
+    if (typeof seq !== 'number' || !Number.isFinite(seq)) continue
+    const parsed = messageOf(event)
+    if (parsed === undefined || parsed.role !== 'user') continue
+    messages.push({ seq, text: parsed.text })
+  }
+  return messages
+}
+
+function collectConversationMessages(
+  entries: unknown,
+  limits: { maxMessages: number; maxMessageChars: number; maxTotalChars: number },
+): ConversationMessage[] {
+  if (!Array.isArray(entries)) return []
+  const active = new Map<number, ConversationMessage>()
   for (const entry of entries) {
     if (!isRecord(entry) || entry.type !== 'event') continue
     const event = entry.event
@@ -125,17 +216,17 @@ export function extractConversationMessages(entries: unknown): ConversationConte
       id: `msg-${seq}`,
       seq,
       role: parsed.role,
-      text: truncate(parsed.text, MAX_CONTEXT_MESSAGE_CHARS),
+      text: truncate(parsed.text, limits.maxMessageChars),
       ...(typeof event.time === 'number' ? { time: event.time } : {}),
     })
   }
 
   const ordered = [...active.values()].sort((left, right) => left.seq - right.seq)
-  const selected: ConversationContextMessage[] = []
+  const selected: ConversationMessage[] = []
   let total = 0
-  for (let index = ordered.length - 1; index >= 0 && selected.length < MAX_CONTEXT_MESSAGES; index -= 1) {
+  for (let index = ordered.length - 1; index >= 0 && selected.length < limits.maxMessages; index -= 1) {
     const message = ordered[index]
-    const remaining = MAX_CONTEXT_TOTAL_CHARS - total
+    const remaining = limits.maxTotalChars - total
     if (remaining <= 0) break
     const text = truncate(message.text, remaining)
     if (text.trim() === '') continue
@@ -143,4 +234,30 @@ export function extractConversationMessages(entries: unknown): ConversationConte
     total += text.length
   }
   return selected.reverse()
+}
+
+/**
+ * Extract valid user/assistant turns for whole-session analysis. Transient
+ * chunks, tool activity, reasoning, images and injected context are excluded.
+ * Surface replacement removes superseded messages before newer ones are added.
+ */
+export function extractFullSessionMessages(entries: unknown): ConversationMessage[] {
+  return collectConversationMessages(entries, {
+    maxMessages: MAX_SESSION_MESSAGES,
+    maxMessageChars: MAX_SESSION_MESSAGE_CHARS,
+    maxTotalChars: MAX_SESSION_TOTAL_CHARS,
+  })
+}
+
+/**
+ * Extract every valid user/assistant text turn without truncating long
+ * conversations. Used only by batched on-demand glossary analysis, which
+ * splits the result into bounded batches instead of dropping earlier turns.
+ */
+export function extractAllSessionMessages(entries: unknown): ConversationMessage[] {
+  return collectConversationMessages(entries, {
+    maxMessages: Number.MAX_SAFE_INTEGER,
+    maxMessageChars: Number.MAX_SAFE_INTEGER,
+    maxTotalChars: Number.MAX_SAFE_INTEGER,
+  })
 }

@@ -12,6 +12,9 @@
  * queueing, error handling and draft clearing semantics stay intact.
  */
 
+import { SAMPLE_FIELD, readSamplePayload } from './samples.js'
+import type { SampleFinalSource, SampleOptimization } from './samples.js'
+
 export type PublishPhase = 'idle' | 'transcribing' | 'ready'
 
 export type PublishError = 'no-session' | 'session-changed' | 'send-failed'
@@ -52,7 +55,7 @@ export interface PublishController {
 
 interface RemoteSuccess {
   ok: true
-  value: { text?: unknown }
+  value: { text?: unknown; [key: string]: unknown }
 }
 
 interface RemoteFailure {
@@ -80,6 +83,16 @@ export interface SessionInputLike {
   submit(): void
 }
 
+export interface SampleRecorder {
+  record(input: {
+    sessionId?: string
+    raw: string
+    optimized: string
+    optimization: SampleOptimization
+  }): string | undefined
+  markFinal(sessionId: string | undefined, text: string, source: SampleFinalSource): void
+}
+
 export interface PublishBridgeOptions {
   speech: SpeechRemoteLike
   sessions: { scope(sessionId: string): unknown }
@@ -87,6 +100,15 @@ export interface PublishBridgeOptions {
   currentSessionId: () => string | undefined
   /** Decide whether this transcription should own the SayPrompt popup. */
   shouldTrack?: (request: unknown) => boolean | Promise<boolean>
+  /** Optional local-only sample recorder (disabled by config unless the user opts in). */
+  sampleRecorder?: SampleRecorder
+  /** Push the current session's outline/terms/prompt before one transcription. */
+  beforeTranscribe?: (sessionId: string | undefined) => void | Promise<void>
+  /**
+   * Observe user messages actually sent in a session. The bridge subscribes
+   * only after a sample is recorded, and stops after the first matched message.
+   */
+  subscribeUserMessages?: (sessionId: string, listener: (text: string) => void) => () => void
   schedule?: (callback: () => void, delayMs: number) => unknown
   cancelSchedule?: (handle: unknown) => void
 }
@@ -94,6 +116,12 @@ export interface PublishBridgeOptions {
 export interface PublishBridge {
   readonly controller: PublishController
   dispose(): void
+}
+
+function withoutSampleField(result: SpeechTranscribeResult): SpeechTranscribeResult {
+  if (!result.ok || result.value === null || typeof result.value !== 'object' || !(SAMPLE_FIELD in result.value)) return result
+  const { [SAMPLE_FIELD]: _ignored, ...value } = result.value
+  return { ...result, value }
 }
 
 /**
@@ -112,6 +140,7 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
   let scheduled: unknown
   let hasScheduled = false
   let disposed = false
+  const messageWatchers = new Map<string, () => void>()
 
   const publish = (next: PublishState): void => {
     state = next
@@ -153,17 +182,39 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
     }
   }
 
+  const stopWatcher = (sessionId: string): void => {
+    const stop = messageWatchers.get(sessionId)
+    if (stop === undefined) return
+    messageWatchers.delete(sessionId)
+    try { stop() } catch { /* watcher teardown is best-effort */ }
+  }
+
+  const watchSession = (sessionId: string): void => {
+    if (messageWatchers.has(sessionId)
+      || options.sampleRecorder === undefined
+      || options.subscribeUserMessages === undefined) return
+    try {
+      const stop = options.subscribeUserMessages(sessionId, (text) => {
+        stopWatcher(sessionId)
+        try { options.sampleRecorder?.markFinal(sessionId, text, 'message') } catch { /* sample recording is best-effort */ }
+      })
+      if (typeof stop === 'function') messageWatchers.set(sessionId, stop)
+    } catch {
+      // Sample recording must never interfere with the official speech flow.
+    }
+  }
+
   const originalMethod = speech.transcribe
   const originalDescriptor = Object.getOwnPropertyDescriptor(speech, 'transcribe')
   const originalTranscribe = originalMethod.bind(speech)
 
   const wrappedTranscribe: SpeechRemoteLike['transcribe'] = async (request, signal) => {
-    if (disposed) return originalTranscribe(request, signal)
+    if (disposed) return withoutSampleField(await originalTranscribe(request, signal))
     const run = ++generation
     cancelScheduled()
-    const passThrough = (): Promise<SpeechTranscribeResult> => {
+    const passThrough = async (): Promise<SpeechTranscribeResult> => {
       if (run === generation && signal.aborted) publish({ phase: 'idle', hidden: false })
-      return originalTranscribe(request, signal)
+      return withoutSampleField(await originalTranscribe(request, signal))
     }
     if (signal.aborted) return passThrough()
     if (options.shouldTrack !== undefined) {
@@ -173,20 +224,45 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
       } catch {
         track = true
       }
-      if (disposed) return originalTranscribe(request, signal)
-      if (run !== generation) return originalTranscribe(request, signal)
+      if (disposed) return withoutSampleField(await originalTranscribe(request, signal))
+      if (run !== generation) return withoutSampleField(await originalTranscribe(request, signal))
       if (signal.aborted) return passThrough()
       if (!track) {
         publish({ phase: 'idle', hidden: false })
-        return originalTranscribe(request, signal)
+        return withoutSampleField(await originalTranscribe(request, signal))
       }
     }
     const sessionId = currentSessionId()
+    if (options.beforeTranscribe !== undefined) {
+      try { await options.beforeTranscribe(sessionId) } catch { /* session context is best-effort */ }
+      if (disposed || run !== generation) return withoutSampleField(await originalTranscribe(request, signal))
+      if (signal.aborted) return passThrough()
+    }
     publish({ phase: 'transcribing', hidden: false, sessionId })
     try {
       const result = await originalTranscribe(request, signal)
       if (run === generation && !disposed) {
         const text = result.ok && typeof result.value?.text === 'string' ? result.value.text : ''
+        if (result.ok && result.value !== null && typeof result.value === 'object') {
+          const payload = readSamplePayload(result.value[SAMPLE_FIELD])
+          if (payload !== undefined && options.sampleRecorder !== undefined && text.trim() !== '') {
+            let recordId: string | undefined
+            try {
+              recordId = options.sampleRecorder.record({
+                sessionId,
+                raw: payload.raw,
+                optimized: text,
+                optimization: {
+                  optimized: payload.optimized,
+                  ...(payload.code === undefined ? {} : { code: payload.code }),
+                },
+              })
+            } catch {
+              recordId = undefined
+            }
+            if (recordId !== undefined && sessionId !== undefined) watchSession(sessionId)
+          }
+        }
         if (result.ok && text.trim() !== '') {
           // Let the official UI's insertion into the draft run first. The dialog
           // then appears with the final text; if it was hidden while waiting,
@@ -213,7 +289,7 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
           publish({ phase: 'idle', hidden: false })
         }
       }
-      return result
+      return withoutSampleField(result)
     } catch (error) {
       if (run === generation && !disposed) publish({ phase: 'idle', hidden: false })
       throw error
@@ -278,6 +354,12 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
         }
         if (nextDraft !== draft) input.setDraft(nextDraft)
         input.submit()
+        try {
+          options.sampleRecorder?.markFinal(sessionId, nextDraft, 'panel')
+        } catch {
+          // Sample recording is best-effort and must not affect sending.
+        }
+        stopWatcher(sessionId)
         publish({ phase: 'idle', hidden: false })
       } catch {
         publish({ ...state, error: 'send-failed' })
@@ -363,6 +445,10 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
       disposed = true
       generation += 1
       cancelScheduled()
+      for (const stop of [...messageWatchers.values()]) {
+        try { stop() } catch { /* watcher teardown is best-effort */ }
+      }
+      messageWatchers.clear()
       if (Object.getOwnPropertyDescriptor(speech, 'transcribe')?.value === wrappedTranscribe) {
         if (originalDescriptor !== undefined) Object.defineProperty(speech, 'transcribe', originalDescriptor)
         else delete (speech as Partial<SpeechRemoteLike>).transcribe

@@ -21,7 +21,10 @@ function loadClient() {
     },
     useSyncExternalStore(_subscribe, getSnapshot) { return getSnapshot() },
     useCallback(fn) { return fn },
-    useState(initial) { return [initial, () => {}] },
+    useEffect() {},
+    useMemo(fn) { return fn() },
+    useRef(initial) { return { current: initial } },
+    useState(initial) { return [typeof initial === 'function' ? initial() : initial, () => {}] },
   }
 
   const client = definition.factory(name => {
@@ -105,6 +108,9 @@ test('settings component renders its ready state through the React element API',
   assert.ok(elements.includes('title'))
   assert.ok(elements.some(node => node.type === 'select'))
   assert.ok(elements.some(node => node.type === 'textarea'))
-  assert.ok(elements.some(node => node.props?.id === 'vpo-global-prompt'))
+  assert.ok(elements.some(node => node.props?.id === 'vpo-extra-instructions'))
+  assert.ok(elements.some(node => node.props?.id === 'vpo-settings-tab-basic'))
+  assert.ok(elements.some(node => node.props?.id === 'vpo-settings-tab-global'))
+  assert.equal(elements.some(node => node.props?.id === 'vpo-global-prompt'), false)
   assert.equal(elements.some(node => node.props?.id === 'vpo-contexts'), false)
 })

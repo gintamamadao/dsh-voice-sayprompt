@@ -1,21 +1,34 @@
-/** Authenticated Host route used by the completion popup to re-optimize with conversation context. */
+/** Authenticated Host routes used by the completion popup. */
 
 import type { VoiceConfig } from './config.js'
 import {
-  MAX_CONTEXT_MESSAGE_CHARS,
-  MAX_CONTEXT_MESSAGES,
-  MAX_CONTEXT_TOTAL_CHARS,
+  GLOSSARY_SESSIONS_ROUTE,
+  LEARN_ROUTE,
+  SESSION_CONTEXT_ROUTE,
+  SESSION_PROMPT_ROUTE,
   MAX_REOPTIMIZE_TEXT_CHARS,
   REOPTIMIZE_ROUTE,
   STATUS_ROUTE,
 } from './contexts.js'
 import type {
+  LearnResponse,
   ReoptimizeErrorCode,
-  ReoptimizeMessage,
   ReoptimizeRequest,
   ReoptimizeResponse,
+  SessionContextRegistry,
+  SessionContextResponse,
+  SessionPromptResponse,
   VoiceStatusResponse,
 } from './contexts.js'
+import {
+  analyzeSamples,
+  analyzeRecentConversationsGlossary,
+  generateSessionPrompt,
+  readLearnRequest,
+  readSessionContextRequest,
+  readSessionPromptContext,
+  readSessionPromptRequest,
+} from './learn.js'
 import { optimizeTranscriptResult } from './optimizer.js'
 import type { VoiceOptimizerContext } from './optimizer.js'
 
@@ -43,37 +56,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-function readMessages(value: unknown): ReoptimizeMessage[] | undefined {
-  if (value === undefined) return []
-  if (!Array.isArray(value) || value.length > MAX_CONTEXT_MESSAGES) return undefined
-  const messages: ReoptimizeMessage[] = []
-  let total = 0
-  for (const item of value) {
-    if (!isRecord(item)) return undefined
-    const role = item.role
-    const text = item.text
-    if ((role !== 'user' && role !== 'assistant')
-      || typeof text !== 'string'
-      || text.trim() === ''
-      || text.length > MAX_CONTEXT_MESSAGE_CHARS) {
-      return undefined
-    }
-    total += text.length
-    if (total > MAX_CONTEXT_TOTAL_CHARS) return undefined
-    messages.push({ role, text })
-  }
-  return messages
-}
-
 function readReoptimizeRequest(value: unknown): ReoptimizeRequest | undefined {
   if (!isRecord(value)) return undefined
   const text = value.text
   if (typeof text !== 'string' || text.trim() === '' || text.length > MAX_REOPTIMIZE_TEXT_CHARS) {
     return undefined
   }
-  const messages = readMessages(value.messages)
-  if (messages === undefined) return undefined
-  return { text, messages }
+  const sessionPrompt = value.sessionPrompt === undefined
+    ? undefined
+    : readSessionPromptContext(value.sessionPrompt)
+  if (value.sessionPrompt !== undefined && sessionPrompt === undefined) return undefined
+  return { text, ...(sessionPrompt === undefined ? {} : { sessionPrompt }) }
 }
 
 function outcomeFailureCode(code: string | undefined): ReoptimizeErrorCode {
@@ -98,6 +91,7 @@ function outcomeFailureCode(code: string | undefined): ReoptimizeErrorCode {
 export function createVoiceContextRoutes(
   ctx: VoiceOptimizerContext,
   readConfig: () => VoiceConfig,
+  sessionContexts?: SessionContextRegistry,
 ): VoiceContextRoute[] {
   return [
     {
@@ -137,8 +131,8 @@ export function createVoiceContextRoutes(
 
         try {
           const outcome = await optimizeTranscriptResult(ctx, config, input.text, request.signal, {
-            messages: input.messages,
             bypassMinChars: true,
+            ...(input.sessionPrompt === undefined ? {} : { sessionPrompt: input.sessionPrompt }),
           })
           if (outcome.optimized) {
             return json({ ok: true, text: outcome.text } satisfies ReoptimizeResponse)
@@ -150,6 +144,92 @@ export function createVoiceContextRoutes(
           console.warn(`${LOG_PREFIX} re-optimization failed: ${reason}`)
           return failure('model-error')
         }
+      },
+    },
+    {
+      path: LEARN_ROUTE,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      async fetch(request: Request): Promise<Response> {
+        let body: unknown
+        try {
+          body = await request.json()
+        } catch {
+          return json({ ok: false, code: 'invalid' } satisfies LearnResponse, 400)
+        }
+        const input = readLearnRequest(body)
+        if (input === undefined) return json({ ok: false, code: 'invalid' } satisfies LearnResponse, 400)
+        try {
+          const result = await analyzeSamples(ctx, readConfig(), input, request.signal)
+          return json(result)
+        } catch (error) {
+          if (request.signal.aborted) return new Response(null, { status: 499 })
+          const reason = error instanceof Error ? error.message : String(error)
+          console.warn(`${LOG_PREFIX} sample analysis failed: ${reason}`)
+          return json({ ok: false, code: 'model-error' } satisfies LearnResponse)
+        }
+      },
+    },
+    {
+      path: GLOSSARY_SESSIONS_ROUTE,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      async fetch(request: Request): Promise<Response> {
+        try {
+          const result = await analyzeRecentConversationsGlossary(ctx, readConfig(), request.signal)
+          return json(result)
+        } catch (error) {
+          if (request.signal.aborted) return new Response(null, { status: 499 })
+          const reason = error instanceof Error ? error.message : String(error)
+          console.warn(`${LOG_PREFIX} conversation glossary analysis failed: ${reason}`)
+          return json({ ok: false, code: 'model-error' } satisfies LearnResponse)
+        }
+      },
+    },
+    {
+      path: SESSION_PROMPT_ROUTE,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      async fetch(request: Request): Promise<Response> {
+        let body: unknown
+        try {
+          body = await request.json()
+        } catch {
+          return json({ ok: false, code: 'invalid' } satisfies SessionPromptResponse, 400)
+        }
+        const input = readSessionPromptRequest(body)
+        if (input === undefined) return json({ ok: false, code: 'invalid' } satisfies SessionPromptResponse, 400)
+        try {
+          const result = await generateSessionPrompt(ctx, readConfig(), input, request.signal)
+          return json(result)
+        } catch (error) {
+          if (request.signal.aborted) return new Response(null, { status: 499 })
+          const reason = error instanceof Error ? error.message : String(error)
+          console.warn(`${LOG_PREFIX} session prompt analysis failed: ${reason}`)
+          return json({ ok: false, code: 'model-error' } satisfies SessionPromptResponse)
+        }
+      },
+    },
+    {
+      path: SESSION_CONTEXT_ROUTE,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      async fetch(request: Request): Promise<Response> {
+        let body: unknown
+        try {
+          body = await request.json()
+        } catch {
+          return json({ ok: false, code: 'invalid' } satisfies SessionContextResponse, 400)
+        }
+        const input = readSessionContextRequest(body)
+        if (input === undefined) return json({ ok: false, code: 'invalid' } satisfies SessionContextResponse, 400)
+        if (sessionContexts === undefined) {
+          return json({ ok: false, code: 'config-unavailable' } satisfies SessionContextResponse)
+        }
+        sessionContexts.active = input.context === null
+          ? undefined
+          : { sessionId: input.sessionId, ...input.context }
+        return json({ ok: true } satisfies SessionContextResponse)
       },
     },
   ]

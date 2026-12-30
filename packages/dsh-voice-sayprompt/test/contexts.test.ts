@@ -2,12 +2,18 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 
 import {
-  MAX_CONTEXT_MESSAGE_CHARS,
-  MAX_CONTEXT_MESSAGES,
-  MAX_CONTEXT_TOTAL_CHARS,
+  GLOSSARY_SESSIONS_ROUTE,
+  LEARN_ROUTE,
+  MAX_SESSION_MESSAGE_CHARS,
+  MAX_SESSION_MESSAGES,
+  MAX_SESSION_TOTAL_CHARS,
   REOPTIMIZE_ROUTE,
+  SESSION_CONTEXT_ROUTE,
+  SESSION_PROMPT_ROUTE,
   STATUS_ROUTE,
-  extractConversationMessages,
+  extractAllSessionMessages,
+  extractFullSessionMessages,
+  extractSentUserMessages,
 } from '../src/contexts.js'
 import { createVoiceContextsApi } from '../src/context-api.js'
 
@@ -50,8 +56,8 @@ function assistantEvent(seq: number, text: string) {
   }
 }
 
-test('extractConversationMessages keeps human/assistant text and ignores injected or transient rows', () => {
-  const messages = extractConversationMessages([
+test('extractFullSessionMessages keeps human/assistant text and ignores injected or transient rows', () => {
+  const messages = extractFullSessionMessages([
     userEvent(1, '上一句用户消息'),
     userEvent(2, '系统注入的内容', 'injected'),
     assistantEvent(3, '上一条助手回复'),
@@ -65,8 +71,36 @@ test('extractConversationMessages keeps human/assistant text and ignores injecte
   ])
 })
 
-test('extractConversationMessages honors surface replacement ranges', () => {
-  const messages = extractConversationMessages([
+test('extractAllSessionMessages keeps every valid turn without the session-prompt truncation limits', () => {
+  const long = '长'.repeat(MAX_SESSION_MESSAGE_CHARS + 100)
+  const entries = Array.from({ length: MAX_SESSION_MESSAGES + 5 }, (_, index) =>
+    userEvent(index + 1, `消息 ${index + 1}`))
+  entries.push(userEvent(MAX_SESSION_MESSAGES + 6, long))
+  const all = extractAllSessionMessages(entries)
+  assert.equal(all.length, MAX_SESSION_MESSAGES + 6)
+  assert.equal(all[0].seq, 1)
+  assert.equal(all.at(-1)?.seq, MAX_SESSION_MESSAGES + 6)
+  assert.equal(all.at(-1)?.text.length, long.length)
+})
+
+test('extractSentUserMessages returns only full direct human messages from appended entries', () => {
+  const long = '长'.repeat(MAX_SESSION_MESSAGE_CHARS + 100)
+  const messages = extractSentUserMessages([
+    userEvent(1, '实际发送的用户消息'),
+    userEvent(2, '系统注入', 'injected'),
+    assistantEvent(3, '助手回复'),
+    userEvent(4, long),
+    { type: 'transient', event: { type: 'assistant/live-chunk', seq: 5, time: 105, data: {} } },
+  ])
+  assert.deepEqual(messages, [
+    { seq: 1, text: '实际发送的用户消息' },
+    { seq: 4, text: long },
+  ])
+  assert.equal(messages[1].text.length, MAX_SESSION_MESSAGE_CHARS + 100)
+})
+
+test('extractFullSessionMessages honors surface replacement ranges', () => {
+  const messages = extractFullSessionMessages([
     userEvent(1, '旧用户消息'),
     assistantEvent(2, '旧助手回复'),
     {
@@ -86,97 +120,149 @@ test('extractConversationMessages honors surface replacement ranges', () => {
   ])
 })
 
-test('extractConversationMessages bounds counts, message length and total length', () => {
-  const entries = Array.from({ length: MAX_CONTEXT_MESSAGES + 5 }, (_, index) =>
+test('extractFullSessionMessages bounds counts, message length and total length', () => {
+  const entries = Array.from({ length: MAX_SESSION_MESSAGES + 5 }, (_, index) =>
     userEvent(index + 1, `消息 ${index + 1}`))
-  const recent = extractConversationMessages(entries)
-  assert.equal(recent.length, MAX_CONTEXT_MESSAGES)
+  const recent = extractFullSessionMessages(entries)
+  assert.equal(recent.length, MAX_SESSION_MESSAGES)
   assert.equal(recent[0].seq, 6)
-  assert.equal(recent.at(-1)?.seq, MAX_CONTEXT_MESSAGES + 5)
+  assert.equal(recent.at(-1)?.seq, MAX_SESSION_MESSAGES + 5)
 
-  const long = extractConversationMessages([
-    userEvent(1, '长'.repeat(MAX_CONTEXT_MESSAGE_CHARS + 100)),
+  const long = extractFullSessionMessages([
+    userEvent(1, '长'.repeat(MAX_SESSION_MESSAGE_CHARS + 100)),
     assistantEvent(2, '回复'),
   ])
   assert.equal(long.length, 2)
-  assert.equal(long[0].text.length, MAX_CONTEXT_MESSAGE_CHARS)
+  assert.equal(long[0].text.length, MAX_SESSION_MESSAGE_CHARS)
   assert.ok(long[0].text.endsWith('…'))
 
-  const quoted = extractConversationMessages(entries.slice(0, 20).map((entry, index) =>
-    userEvent(index + 1, '字'.repeat(MAX_CONTEXT_MESSAGE_CHARS))))
+  const quoted = extractFullSessionMessages(entries.slice(0, 20).map((entry, index) =>
+    userEvent(index + 1, '字'.repeat(MAX_SESSION_MESSAGE_CHARS))))
   const total = quoted.reduce((sum, message) => sum + message.text.length, 0)
-  assert.ok(total <= MAX_CONTEXT_TOTAL_CHARS)
+  assert.ok(total <= MAX_SESSION_TOTAL_CHARS)
   assert.equal(quoted.at(-1)?.seq, 20)
+  assert.ok(quoted.length < 20)
 })
 
-test('context API reads current session messages and calls the re-optimize route', async () => {
-  const entries = [userEvent(1, '上一条用户消息'), assistantEvent(2, '上一条助手回复')]
+test('context API calls status and the re-optimize route without selected messages', async () => {
   const seen: Array<{ input: unknown; init: RequestInit | undefined }> = []
   const api = createVoiceContextsApi({
-    sessions: {
-      binding(sessionId: string) {
-        return sessionId === 's1' ? { eventSource: { getSnapshot: () => ({ entries }) } } : undefined
-      },
-    },
-    currentSessionId: () => 's1',
     fetcher: async (input, init) => {
       seen.push({ input, init })
       if (input === STATUS_ROUTE) {
         return new Response(JSON.stringify({ enabled: true, providerId: 'voice-prompt-optimizer' }), { status: 200 })
       }
-      return new Response(JSON.stringify({ ok: true, text: '结合历史消息重新优化后的文本' }), { status: 200 })
+      return new Response(JSON.stringify({ ok: true, text: '重新优化后的文本' }), { status: 200 })
     },
   })
-
-  const listed = await api.list()
-  assert.equal(listed.ok, true)
-  assert.deepEqual(listed.ok ? listed.messages.map(message => [message.role, message.text]) : [], [
-    ['user', '上一条用户消息'],
-    ['assistant', '上一条助手回复'],
-  ])
-  assert.deepEqual(await api.list('missing'), { ok: false, code: 'no-session' })
   assert.deepEqual(await api.status(), { enabled: true, providerId: 'voice-prompt-optimizer' })
-
-  assert.deepEqual(
-    await api.reoptimize({
-      text: '原文',
-      messages: [{ role: 'assistant', text: '上一条助手回复' }],
-    }),
-    { ok: true, text: '结合历史消息重新优化后的文本' },
-  )
+  assert.deepEqual(await api.reoptimize({ text: '原文' }), { ok: true, text: '重新优化后的文本' })
   assert.equal(seen[0].input, STATUS_ROUTE)
   assert.equal(seen[1].input, REOPTIMIZE_ROUTE)
   assert.equal(seen[1].init?.method, 'POST')
-  assert.deepEqual(JSON.parse(String(seen[1].init?.body)), {
-    text: '原文',
-    messages: [{ role: 'assistant', text: '上一条助手回复' }],
-  })
+  assert.deepEqual(JSON.parse(String(seen[1].init?.body)), { text: '原文' })
 
-  const failed = createVoiceContextsApi({
-    sessions: { binding: () => ({ eventSource: { getSnapshot: () => ({ entries: 'bad' }) } }) },
-    fetcher: async () => { throw new Error('offline') },
-  })
-  assert.deepEqual(await failed.list('s1'), { ok: false, code: 'unavailable' })
-  assert.deepEqual(
-    await failed.reoptimize({ text: '原文', messages: [{ role: 'user', text: '历史' }] }),
-    { ok: false, code: 'network' },
-  )
-  assert.equal(await failed.status(), undefined)
+  const offline = createVoiceContextsApi({ fetcher: async () => { throw new Error('offline') } })
+  assert.equal(await offline.status(), undefined)
+  assert.deepEqual(await offline.reoptimize({ text: '原文' }), { ok: false, code: 'network' })
 })
 
 test('context API maps HTTP failures and unknown responses safely', async () => {
   const invalid = createVoiceContextsApi({
     fetcher: async () => new Response(JSON.stringify({ ok: false, code: 'invalid' }), { status: 400 }),
   })
-  assert.deepEqual(
-    await invalid.reoptimize({ text: '原文', messages: [{ role: 'user', text: '历史' }] }),
-    { ok: false, code: 'invalid' },
-  )
+  assert.deepEqual(await invalid.reoptimize({ text: '原文' }), { ok: false, code: 'invalid' })
   const broken = createVoiceContextsApi({
     fetcher: async () => new Response('not json', { status: 500 }),
   })
-  assert.deepEqual(
-    await broken.reoptimize({ text: '原文', messages: [{ role: 'user', text: '历史' }] }),
-    { ok: false, code: 'network' },
-  )
+  assert.deepEqual(await broken.reoptimize({ text: '原文' }), { ok: false, code: 'network' })
+})
+
+test('context API posts glossary, session prompt and session context requests', async () => {
+  const seen: Array<{ input: unknown; method: string | undefined; body: unknown }> = []
+  const api = createVoiceContextsApi({
+    fetcher: async (input, init) => {
+      const body = init?.body === undefined ? undefined : JSON.parse(String(init.body))
+      seen.push({ input, method: init?.method, body })
+      if (input === LEARN_ROUTE) {
+        return new Response(JSON.stringify({
+          ok: true, mode: 'glossary', summary: '术语', entries: [{ from: '旋图', to: '旋涂' }],
+        }), { status: 200 })
+      }
+      if (input === GLOSSARY_SESSIONS_ROUTE) {
+        return new Response(JSON.stringify({
+          ok: true, mode: 'glossary', summary: '来自最近对话', entries: [{ from: '赛普特', to: 'SayPrompt' }],
+        }), { status: 200 })
+      }
+      if (input === SESSION_PROMPT_ROUTE) {
+        return new Response(JSON.stringify({
+          ok: true, summary: '会话结构清晰', outline: '1. 目标；2. 待办',
+          terms: ['旋涂', 'SayPrompt'], prompt: '仅当前会话使用的提示',
+        }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    },
+  })
+  const samples = [{ raw: '原文', optimized: '优化', finalText: '最终' }]
+  assert.deepEqual(await api.learn({ mode: 'glossary', samples }), {
+    ok: true, mode: 'glossary', summary: '术语', entries: [{ from: '旋图', to: '旋涂' }],
+  })
+  assert.deepEqual(await api.glossaryFromSessions(), {
+    ok: true, mode: 'glossary', summary: '来自最近对话', entries: [{ from: '赛普特', to: 'SayPrompt' }],
+  })
+  assert.deepEqual(await api.sessionPrompt({ sessionId: 's1' }), {
+    ok: true,
+    summary: '会话结构清晰',
+    outline: '1. 目标；2. 待办',
+    terms: ['旋涂', 'SayPrompt'],
+    prompt: '仅当前会话使用的提示',
+  })
+  assert.deepEqual(await api.syncSessionContext({
+    sessionId: 's1',
+    context: { prompt: '提示', outline: '提纲', terms: ['术语'] },
+  }), { ok: true })
+  assert.equal(seen[0].input, LEARN_ROUTE)
+  assert.equal(seen[1].input, GLOSSARY_SESSIONS_ROUTE)
+  assert.equal(seen[2].input, SESSION_PROMPT_ROUTE)
+  assert.equal(seen[3].input, SESSION_CONTEXT_ROUTE)
+  assert.deepEqual(seen[3].body, {
+    sessionId: 's1',
+    context: { prompt: '提示', outline: '提纲', terms: ['术语'] },
+  })
+
+  const offline = createVoiceContextsApi({
+    fetcher: async () => { throw new Error('offline') },
+  })
+  assert.deepEqual(await offline.learn({ mode: 'glossary', samples }), { ok: false, code: 'network' })
+  assert.deepEqual(await offline.glossaryFromSessions(), { ok: false, code: 'network' })
+  assert.deepEqual(await offline.sessionPrompt({ sessionId: 's1' }), { ok: false, code: 'network' })
+  assert.deepEqual(await offline.syncSessionContext({
+    sessionId: 's1', context: null,
+  }), {
+    ok: false, code: 'network',
+  })
+})
+
+test('context API preserves the partial glossary flag from batched analysis', async () => {
+  const api = createVoiceContextsApi({
+    fetcher: async (input) => {
+      if (input === GLOSSARY_SESSIONS_ROUTE) {
+        return new Response(JSON.stringify({
+          ok: true,
+          mode: 'glossary',
+          summary: '部分批次完成',
+          entries: [{ from: '赛普特', to: 'SayPrompt' }],
+          partial: true,
+        }), { status: 200 })
+      }
+      return new Response('{}', { status: 500 })
+    },
+  })
+  assert.deepEqual(await api.glossaryFromSessions(), {
+    ok: true,
+    mode: 'glossary',
+    summary: '部分批次完成',
+    entries: [{ from: '赛普特', to: 'SayPrompt' }],
+    partial: true,
+  })
 })

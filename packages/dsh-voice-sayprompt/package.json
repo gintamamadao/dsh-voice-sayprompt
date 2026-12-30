@@ -1,6 +1,6 @@
 {
   "name": "dsh-voice-sayprompt",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Uses the official DSH speech recognizers, then turns each transcript into a clearer prompt with a model you already configured.",
   "type": "module",
   "license": "MIT",

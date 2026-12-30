@@ -34,6 +34,10 @@
         glossary: ''
         # Return the untranslated source if a number, URL, path or filename disappears.
         fidelityCheck: true
+        # Local-only sample recording: save raw transcript, optimized text, and
+        # the actually sent message in this browser for later speech-habit
+        # analysis. Off by default; never uploaded, export/clear in settings.
+        recordSamples: false
 - id: speech-to-text
   name: '@deepseek-ai/dsh-experimental-speech-to-text'
   config:

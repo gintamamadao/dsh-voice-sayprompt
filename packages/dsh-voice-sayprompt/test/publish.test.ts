@@ -420,6 +420,121 @@ describe('createPublishBridge', () => {
     expect(seen).toEqual(['官方输入框的新草稿'])
   })
 
+  it('records sample metadata from an opted-in Host result and strips it before returning to official Voice input', async () => {
+    const record = vi.fn(() => 'sample-1')
+    const markFinal = vi.fn()
+    const unsubscribe = vi.fn()
+    let onMessage: ((text: string) => void) | undefined
+    const subscribeUserMessages = vi.fn((sessionId: string, listener: (text: string) => void) => {
+      expect(sessionId).toBe('s1')
+      onMessage = listener
+      return unsubscribe
+    })
+    const h = makeHarness('优化后的文本', {
+      sampleRecorder: { record, markFinal },
+      subscribeUserMessages,
+    })
+    const pending = h.speech.transcribe({}, new AbortController().signal)
+    h.setResult({
+      ok: true,
+      value: {
+        text: '优化后的文本',
+        extra: 'kept',
+        saypromptSample: { raw: '原始转写', optimized: true },
+      },
+    })
+    const returned = await pending
+    expect(returned).toEqual({ ok: true, value: { text: '优化后的文本', extra: 'kept' } })
+    expect(record).toHaveBeenCalledWith({
+      sessionId: 's1',
+      raw: '原始转写',
+      optimized: '优化后的文本',
+      optimization: { optimized: true },
+    })
+    expect(subscribeUserMessages).toHaveBeenCalledWith('s1', expect.any(Function))
+    expect(h.bridge.controller.getSnapshot().phase).toBe('transcribing')
+
+    onMessage?.('真正发送的用户消息')
+    expect(markFinal).toHaveBeenCalledWith('s1', '真正发送的用户消息', 'message')
+    expect(unsubscribe).toHaveBeenCalledTimes(1)
+    h.scheduler.runAll()
+    expect(h.bridge.controller.getSnapshot()).toMatchObject({ phase: 'ready', text: '优化后的文本' })
+  })
+
+  it('records confirm-time sent text as a panel fallback and stops watching the session', async () => {
+    const record = vi.fn(() => 'sample-1')
+    const markFinal = vi.fn()
+    const unsubscribe = vi.fn()
+    const subscribeUserMessages = vi.fn(() => unsubscribe)
+    const h = makeHarness('优化后的文本', {
+      sampleRecorder: { record, markFinal },
+      subscribeUserMessages,
+    })
+    const pending = h.speech.transcribe({}, new AbortController().signal)
+    h.setResult({
+      ok: true,
+      value: {
+        text: '优化后的文本',
+        saypromptSample: { raw: '原始转写', optimized: false, code: 'fidelity' },
+      },
+    })
+    await pending
+    h.scheduler.runAll()
+    expect(record).toHaveBeenCalledWith({
+      sessionId: 's1',
+      raw: '原始转写',
+      optimized: '优化后的文本',
+      optimization: { optimized: false, code: 'fidelity' },
+    })
+    h.bridge.controller.confirm('编辑后的文本')
+    expect(markFinal).toHaveBeenCalledWith('s1', '编辑后的文本', 'panel')
+    expect(unsubscribe).toHaveBeenCalledTimes(1)
+    expect(h.calls).toEqual(['setDraft:编辑后的文本', 'submit'])
+  })
+
+  it('never records when the Host result has no sample metadata', async () => {
+    const record = vi.fn(() => 'sample-1')
+    const markFinal = vi.fn()
+    const subscribeUserMessages = vi.fn(() => () => {})
+    const h = makeHarness('优化后的文本', {
+      sampleRecorder: { record, markFinal },
+      subscribeUserMessages,
+    })
+    await flushReady(h, '优化后的文本')
+    expect(record).not.toHaveBeenCalled()
+    expect(subscribeUserMessages).not.toHaveBeenCalled()
+    expect(markFinal).not.toHaveBeenCalled()
+  })
+
+  it('strips internal sample metadata on early pass-through paths', async () => {
+    const h = makeHarness('你好', { shouldTrack: async () => false })
+    h.setImpl(async () => ({
+      ok: true,
+      value: {
+        text: '原文',
+        saypromptSample: { raw: '原始转写', optimized: false, code: 'fidelity' },
+      },
+    }))
+    const result = await h.speech.transcribe({}, new AbortController().signal)
+    expect(result).toEqual({ ok: true, value: { text: '原文' } })
+  })
+
+  it('syncs the current session context before calling the official transcription', async () => {
+    const order: string[] = []
+    const h = makeHarness('优化后的文本', {
+      beforeTranscribe: async (sessionId: string | undefined) => {
+        order.push(`before:${sessionId}`)
+        await Promise.resolve()
+      },
+    })
+    h.originalTranscribe.mockImplementationOnce(async () => {
+      order.push('transcribe')
+      return { ok: true, value: { text: '优化后的文本' } }
+    })
+    await h.speech.transcribe({}, new AbortController().signal)
+    expect(order).toEqual(['before:s1', 'transcribe'])
+  })
+
   it('ignores an older transcription when a newer one starts', async () => {
     const h = makeHarness()
     const first = deferred<SpeechTranscribeResult>()

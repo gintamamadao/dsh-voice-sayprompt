@@ -10,8 +10,11 @@
 
 import { Config, DEFAULT_PROVIDER_NAME, normalizeConfig } from './config.js'
 export { Config }
-import { optimizeTranscript } from './optimizer.js'
+import { optimizeTranscriptResult } from './optimizer.js'
 import type { ModelStreamChunk, PreparedModelCall, VoiceModelRoute } from './optimizer.js'
+import { SAMPLE_FIELD } from './samples.js'
+import type { SamplePayload } from './samples.js'
+import type { SessionContextRegistry } from './contexts.js'
 import { createVoiceContextRoutes } from './routes.js'
 import type { VoiceContextRoute } from './routes.js'
 import {
@@ -116,6 +119,7 @@ export function apply(ctx: VoiceHostContext, rawConfig?: unknown): void {
   // settings page can change style, route, timeout, glossary etc. live.
   const readConfig = () => normalizeConfig(rawConfig)
   const selfId = readConfig().providerId
+  const sessionContexts: SessionContextRegistry = {}
 
   // Seeded before registration so snapshot() inside preparation.snapshot()
   // never has to call speechToText.snapshot() again (which would recurse).
@@ -163,6 +167,8 @@ export function apply(ctx: VoiceHostContext, rawConfig?: unknown): void {
       const config = readConfig()
       const chosen = base()
       if (chosen.provider === undefined) throw new Error(chosen.error)
+      const activeSession = sessionContexts.active
+      sessionContexts.active = undefined
 
       // Use the official speech service and recognizer as-is; never send the
       // audio to an LLM or read a second microphone stream.
@@ -174,8 +180,24 @@ export function apply(ctx: VoiceHostContext, rawConfig?: unknown): void {
       const transcript = await ctx.speechToText.transcribe(spec, signal)
       if (transcript.text.trim() === '') return transcript
 
-      const text = await optimizeTranscript(ctx, config, transcript.text, signal)
-      return text === transcript.text ? transcript : { ...transcript, text }
+      const outcome = await optimizeTranscriptResult(
+        ctx,
+        config,
+        transcript.text,
+        signal,
+        activeSession === undefined ? {} : { sessionPrompt: activeSession },
+      )
+      const next: SpeechTranscript = { ...transcript, text: outcome.text }
+      const shouldRecord = config.recordSamples && config.enabled
+      if (shouldRecord) {
+        const sample: SamplePayload = {
+          raw: transcript.text,
+          optimized: outcome.optimized,
+          ...(outcome.code === undefined ? {} : { code: outcome.code }),
+        }
+        next[SAMPLE_FIELD] = sample
+      }
+      return outcome.text === transcript.text && !shouldRecord ? transcript : next
     },
   }
 
@@ -220,7 +242,7 @@ export function apply(ctx: VoiceHostContext, rawConfig?: unknown): void {
       const connection = scope.connection
       if (connection === undefined || typeof connection.fetch?.register !== 'function') return
       if (typeof scope.effect !== 'function') return
-      for (const route of createVoiceContextRoutes(ctx, readConfig)) {
+      for (const route of createVoiceContextRoutes(ctx, readConfig, sessionContexts)) {
         scope.effect(
           () => connection.fetch.register(route),
           `voice-prompt-optimizer: ${route.path}`,
