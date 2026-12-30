@@ -14,10 +14,15 @@ import {
   MAX_CACHED_SESSIONS,
 } from './contexts.js'
 import type { GlossarySessionCacheRecord, GlossarySuggestion } from './contexts.js'
+import {
+  MAX_SAMPLE_GLOSSARY_CACHE_CHARS,
+  MAX_SESSION_GLOSSARY_CACHE_CHARS,
+} from './local-quotas.js'
 
 export const SESSION_GLOSSARY_CACHE_KEY = 'voice-prompt-optimizer:session-glossary-cache:v1'
 export const SAMPLE_GLOSSARY_CACHE_KEY = 'voice-prompt-optimizer:sample-glossary-cache:v1'
-export const MAX_CACHED_SESSION_CACHE_CHARS = 200_000
+export const MAX_CACHED_SESSION_CACHE_CHARS = MAX_SESSION_GLOSSARY_CACHE_CHARS
+export const MAX_CACHED_SAMPLE_CACHE_CHARS = MAX_SAMPLE_GLOSSARY_CACHE_CHARS
 export const MAX_CACHED_SAMPLE_RECORDS = 300
 const MAX_TERM_CHARS = 200
 const MAX_SUMMARY_CHARS = 1200
@@ -127,13 +132,21 @@ export function loadSessionGlossaryCache(): CachedSessionGlossary[] {
   }
 }
 
-function persistSessionCache(records: CachedSessionGlossary[]): CachedSessionGlossary[] {
-  const store = storage()
-  if (store === undefined) return records
+function trimSessionCache(records: CachedSessionGlossary[]): CachedSessionGlossary[] {
   let next = records
     .slice()
     .sort((left, right) => Date.parse(right.analyzedAt) - Date.parse(left.analyzedAt))
     .slice(0, MAX_CACHED_SESSIONS)
+  while (next.length > 1 && JSON.stringify(next).length > MAX_CACHED_SESSION_CACHE_CHARS) {
+    next = next.slice(0, -1)
+  }
+  return next
+}
+
+function persistSessionCache(records: CachedSessionGlossary[]): CachedSessionGlossary[] {
+  const store = storage()
+  if (store === undefined) return records
+  let next = trimSessionCache(records)
   const write = (candidate: CachedSessionGlossary[]): boolean => {
     try {
       store.setItem(SESSION_GLOSSARY_CACHE_KEY, JSON.stringify(candidate))
@@ -141,9 +154,6 @@ function persistSessionCache(records: CachedSessionGlossary[]): CachedSessionGlo
     } catch {
       return false
     }
-  }
-  while (next.length > 1 && JSON.stringify(next).length > MAX_CACHED_SESSION_CACHE_CHARS) {
-    next = next.slice(0, -1)
   }
   if (!write(next)) {
     while (next.length > 1) {
@@ -174,6 +184,23 @@ export function mergeSessionGlossaryCache(
     byId.set(read.sessionId, read)
   }
   return persistSessionCache([...byId.values()])
+}
+
+/** Re-apply count and character caps to the already stored session cache. */
+export function compactSessionGlossaryCache(): boolean {
+  const store = storage()
+  if (store === undefined) return false
+  try {
+    const raw = store.getItem(SESSION_GLOSSARY_CACHE_KEY)
+    if (raw === null || raw === '') return true
+    const records = loadSessionGlossaryCache()
+    if (records.length === 0) return true
+    if (JSON.stringify(trimSessionCache(records)) === raw) return true
+    persistSessionCache(records)
+    return true
+  } catch {
+    return false
+  }
 }
 
 /** Cache records in the request shape expected by the Host route. */
@@ -220,21 +247,58 @@ export function loadSampleGlossaryMemory(): SampleGlossaryMemory {
   }
 }
 
-export function saveSampleGlossaryMemory(memory: SampleGlossaryMemory): boolean {
-  const store = storage()
-  if (store === undefined) return false
+function buildSampleMemory(memory: SampleGlossaryMemory): SampleGlossaryMemory {
   const analyzedEntries = Object.entries(memory.analyzed)
     .filter(([id, record]) => id !== '' && record.fingerprint !== '')
     .sort(([, left], [, right]) => Date.parse(right.analyzedAt) - Date.parse(left.analyzedAt))
     .slice(0, MAX_CACHED_SAMPLE_RECORDS)
-  const clean: SampleGlossaryMemory = {
-    analyzed: Object.fromEntries(analyzedEntries),
-    summary: readSummary(memory.summary),
-    entries: readEntries(memory.entries, MAX_CACHED_SAMPLE_ENTRIES),
-    updatedAt: readIsoDate(memory.updatedAt, new Date().toISOString()),
+  let analyzed = analyzedEntries
+  let entries = readEntries(memory.entries, MAX_CACHED_SAMPLE_ENTRIES)
+  let summary = readSummary(memory.summary)
+  const updatedAt = readIsoDate(memory.updatedAt, new Date().toISOString())
+  const serializedSize = (): number => JSON.stringify({
+    analyzed: Object.fromEntries(analyzed),
+    summary,
+    entries,
+    updatedAt,
+  }).length
+  // Oldest fingerprints are the cheapest to lose: those samples are already
+  // outside the recent window or will simply be re-analyzed later.
+  while (serializedSize() > MAX_CACHED_SAMPLE_CACHE_CHARS && analyzed.length > 0) analyzed = analyzed.slice(0, -1)
+  // Entries are oldest first; drop from the front.
+  while (serializedSize() > MAX_CACHED_SAMPLE_CACHE_CHARS && entries.length > 0) entries = entries.slice(1)
+  if (serializedSize() > MAX_CACHED_SAMPLE_CACHE_CHARS) summary = ''
+  return {
+    analyzed: Object.fromEntries(analyzed),
+    summary,
+    entries,
+    updatedAt,
   }
+}
+
+export function saveSampleGlossaryMemory(memory: SampleGlossaryMemory): boolean {
+  const store = storage()
+  if (store === undefined) return false
+  const clean = buildSampleMemory(memory)
   try {
     store.setItem(SAMPLE_GLOSSARY_CACHE_KEY, JSON.stringify(clean))
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Re-apply count and character caps to the already stored sample memory. */
+export function compactSampleGlossaryMemory(): boolean {
+  const store = storage()
+  if (store === undefined) return false
+  try {
+    const raw = store.getItem(SAMPLE_GLOSSARY_CACHE_KEY)
+    if (raw === null || raw === '') return true
+    const clean = buildSampleMemory(loadSampleGlossaryMemory())
+    const serialized = JSON.stringify(clean)
+    if (serialized === raw) return true
+    store.setItem(SAMPLE_GLOSSARY_CACHE_KEY, serialized)
     return true
   } catch {
     return false

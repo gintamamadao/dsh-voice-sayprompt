@@ -34,6 +34,7 @@ import {
   toSessionCacheRecords,
 } from './analysis-cache.js'
 import { fingerprintSample } from './fingerprint.js'
+import { normalizeLocalStorage } from './local-normalize.js'
 import { parseGlossary } from './glossary.js'
 import { POLISH_SYSTEM, PROMPT_SYSTEM } from './prompts.js'
 import { createPublishBridge } from './publish.js'
@@ -275,7 +276,7 @@ const h = React.createElement
       globalSamplesCharsLabel: '字符',
       globalSamplesLatestLabel: '最近记录',
       globalSamplesLocalNote: '样本仅保存在本机',
-      globalSamplesPrivacy: '本机存储：原始转写、优化后文本与最终发送内容，最多 300 条 / 约 150 万字符。只有点击「从语音样本整理建议」时，才发送最近最多 30 条给已配置的模型。',
+      globalSamplesPrivacy: '本机存储：原始转写、优化后文本与最终发送内容，最多 300 条 / 80 万字符。本机数据分区限额，合计不超过 150 万字符，超出按最旧优先淘汰。只有点击「从语音样本整理建议」时，才发送最近最多 30 条给已配置的模型。',
       samplesClearCancel: '取消',
       publishSessionChip: '会话资料',
       publishSessionChipConfigured: '会话资料：已配置（仅当前会话生效）',
@@ -450,7 +451,7 @@ const h = React.createElement
       globalSamplesCharsLabel: 'characters',
       globalSamplesLatestLabel: 'Last recorded',
       globalSamplesLocalNote: 'Samples stay on this device',
-      globalSamplesPrivacy: 'Stored locally: raw transcripts, optimized text and final sent text, up to 300 records / about 1.5 million characters. Only when you choose “Suggest from voice samples” are up to the 30 most recent records sent to your configured model.',
+      globalSamplesPrivacy: 'Stored locally: raw transcripts, optimized text and final sent text, up to 300 records / 800,000 characters. All local data is capped at 1.5 million characters across separate per-key quotas, oldest first. Only when you choose “Suggest from voice samples” are up to the 30 most recent records sent to your configured model.',
       samplesClearCancel: 'Cancel',
       publishSessionChip: 'Session notes',
       publishSessionChipConfigured: 'Session notes: configured (this session only)',
@@ -2126,6 +2127,7 @@ const h = React.createElement
     export const inject = ['slots', 'locale', 'configForms']
 
     export function apply(ctx: VoiceClientContext): void {
+        normalizeLocalStorage()
         ctx.effect(() => ctx.locale.register(NS, { zh: ZH, en: EN }), 'voice-prompt-optimizer: settings dictionary')
         const t = ctx.locale.bind(NS)
         const names = ['voice-prompt-optimizer', 'include:voice-prompt-optimizer']

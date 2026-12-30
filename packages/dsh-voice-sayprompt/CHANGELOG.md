@@ -6,6 +6,7 @@
 - Make voice-sample glossary suggestions incremental. Samples are fingerprinted under `voice-prompt-optimizer:sample-glossary-cache:v1`; only new or content-changed samples are sent to the model (a changed `finalText` counts as changed content), and cached pending suggestions are passed to the model to avoid duplicates and merged into the result. Clearing voice samples also clears this cache.
 - Show a short status line after each analysis with how many conversations or samples were reused from the local cache and how many were newly analyzed, and mention the cache in the settings hints and README.
 - Cache records contain only content fingerprints, summaries and glossary suggestions — never raw conversation text or sample text — and stay in the current browser profile. README privacy and limits are updated accordingly.
+- Add fixed per-key localStorage quotas totaling 1,500,000 characters: voice samples 800,000 (max 300 records), session profiles 400,000 (max 50 profiles, summary capped at 600 characters), session glossary cache 200,000 and sample glossary cache 100,000. Writes keep the newest data and drop the oldest first; existing oversized data is normalized once when the plugin loads. Storage quota failures remain non-fatal.
 
 ## 0.5.1 — 2026-12-30
 

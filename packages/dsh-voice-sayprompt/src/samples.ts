@@ -6,13 +6,15 @@
  * recording is explicitly enabled; the Client owns persistence and export.
  */
 
+import { MAX_SAMPLE_STORAGE_CHARS } from './local-quotas.js'
+
 /** Field added to the Host transcription result and stripped by the Client bridge. */
 export const SAMPLE_FIELD = 'saypromptSample'
 
 export const SAMPLE_FORMAT = 'sayprompt-voice-samples/v1'
 export const SAMPLE_STORAGE_KEY = 'voice-prompt-optimizer:samples:v1'
 export const MAX_STORED_SAMPLES = 300
-export const MAX_STORED_SERIALIZED_CHARS = 1_500_000
+export const MAX_STORED_SERIALIZED_CHARS = MAX_SAMPLE_STORAGE_CHARS
 export const SAMPLE_FINAL_WINDOW_MS = 2 * 60 * 60 * 1000
 
 export interface SampleOptimization {

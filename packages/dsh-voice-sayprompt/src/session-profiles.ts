@@ -14,9 +14,15 @@ import {
   MAX_SESSION_TERM_CHARS,
 } from './contexts.js'
 import type { SessionPromptContext, SessionPromptProfile } from './contexts.js'
+import {
+  MAX_SESSION_PROFILE_STORAGE_CHARS,
+  MAX_SESSION_PROFILE_SUMMARY_CHARS,
+} from './local-quotas.js'
 
 export const SESSION_PROMPTS_STORAGE_KEY = 'voice-prompt-optimizer:session-prompts:v1'
 export const MAX_STORED_SESSION_PROFILES = 50
+
+type ProfileEntry = [string, SessionPromptProfile]
 
 function storage(): Storage | undefined {
   try {
@@ -60,9 +66,32 @@ function readProfile(value: unknown): SessionPromptProfile | undefined {
   return {
     sessionId: value.sessionId,
     updatedAt: value.updatedAt,
-    ...(typeof value.summary === 'string' ? { summary: value.summary } : {}),
+    ...(typeof value.summary === 'string'
+      ? { summary: value.summary.slice(0, MAX_SESSION_PROFILE_SUMMARY_CHARS) }
+      : {}),
     ...context,
   }
+}
+
+/** Keep the most recently updated profiles within the count and character caps. */
+function trimProfileEntries(entries: ProfileEntry[], keep?: string): ProfileEntry[] {
+  let selected = entries
+    .slice()
+    .sort(([, left], [, right]) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt))
+  const serializedSize = (): number => JSON.stringify(Object.fromEntries(selected)).length
+  while (selected.length > MAX_STORED_SESSION_PROFILES
+    || (selected.length > 1 && serializedSize() > MAX_SESSION_PROFILE_STORAGE_CHARS)) {
+    let dropIndex = -1
+    for (let index = selected.length - 1; index >= 0; index -= 1) {
+      if (selected[index][0] !== keep) {
+        dropIndex = index
+        break
+      }
+    }
+    if (dropIndex < 0) break
+    selected.splice(dropIndex, 1)
+  }
+  return selected
 }
 
 export function loadSessionPromptProfiles(): Record<string, SessionPromptProfile> {
@@ -97,16 +126,35 @@ export function saveSessionPromptProfile(profile: SessionPromptProfile): boolean
   const clean: SessionPromptProfile = {
     sessionId: profile.sessionId,
     updatedAt: Number.isNaN(Date.parse(profile.updatedAt)) ? new Date().toISOString() : profile.updatedAt,
-    ...(profile.summary === undefined ? {} : { summary: profile.summary }),
+    ...(profile.summary === undefined
+      ? {}
+      : { summary: profile.summary.slice(0, MAX_SESSION_PROFILE_SUMMARY_CHARS) }),
     ...context,
   }
   const profiles = loadSessionPromptProfiles()
   profiles[clean.sessionId] = clean
-  const entries = Object.entries(profiles)
-    .sort(([, left], [, right]) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt))
-    .slice(0, MAX_STORED_SESSION_PROFILES)
+  const entries = trimProfileEntries(Object.entries(profiles), clean.sessionId)
   try {
     store.setItem(SESSION_PROMPTS_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)))
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Re-apply count, summary and character caps to already stored profiles. */
+export function compactSessionPromptProfiles(): boolean {
+  const store = storage()
+  if (store === undefined) return false
+  try {
+    const raw = store.getItem(SESSION_PROMPTS_STORAGE_KEY)
+    if (raw === null || raw === '') return true
+    const entries = Object.entries(loadSessionPromptProfiles())
+    if (entries.length === 0) return true
+    const trimmed = trimProfileEntries(entries)
+    const serialized = JSON.stringify(Object.fromEntries(trimmed))
+    if (serialized === raw) return true
+    store.setItem(SESSION_PROMPTS_STORAGE_KEY, serialized)
     return true
   } catch {
     return false

@@ -62,10 +62,18 @@ export function subscribeVoiceSamples(listener: () => void): () => void {
   return () => { listeners.delete(listener) }
 }
 
+function trimSamples(samples: VoiceSample[]): VoiceSample[] {
+  let next = samples.slice(-MAX_STORED_SAMPLES)
+  while (next.length > 1 && JSON.stringify(next).length > MAX_STORED_SERIALIZED_CHARS) {
+    next = next.slice(1)
+  }
+  return next
+}
+
 function persist(samples: VoiceSample[]): VoiceSample[] | undefined {
   const store = storage()
   if (store === undefined) return undefined
-  let next = samples.slice(-MAX_STORED_SAMPLES)
+  let next = trimSamples(samples)
   const write = (candidate: VoiceSample[]): boolean => {
     try {
       store.setItem(SAMPLE_STORAGE_KEY, JSON.stringify(candidate))
@@ -73,9 +81,6 @@ function persist(samples: VoiceSample[]): VoiceSample[] | undefined {
     } catch {
       return false
     }
-  }
-  while (next.length > 1 && JSON.stringify(next).length > MAX_STORED_SERIALIZED_CHARS) {
-    next = next.slice(1)
   }
   if (!write(next)) {
     // Storage may be full; drop oldest records until the write fits.
@@ -114,6 +119,24 @@ export function addVoiceSample(input: AddVoiceSampleInput): VoiceSample | undefi
   if (saved === undefined) return undefined
   notify()
   return saved.some(sample => sample.id === record.id) ? record : undefined
+}
+
+/**
+ * Re-apply the current count/character limits to already stored samples.
+ * Used once when the plugin loads so legacy oversized data is trimmed.
+ */
+export function compactVoiceSamples(): boolean {
+  const store = storage()
+  if (store === undefined) return false
+  try {
+    const raw = store.getItem(SAMPLE_STORAGE_KEY)
+    if (raw === null || raw === '') return true
+    const samples = parseStoredSamples(raw)
+    if (samples.length <= MAX_STORED_SAMPLES && raw.length <= MAX_STORED_SERIALIZED_CHARS) return true
+    return persist(samples) !== undefined
+  } catch {
+    return false
+  }
 }
 
 /**
