@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Rewrite the README as a shorter, task-oriented guide: add explicit steps for opening SayPrompt settings, separate everyday usage from global materials and privacy, and condense configuration and known limitations.
+- Simplify the plugin description shown in DSH and the marketplace entry, and trim verbose in-app hints without changing behavior.
+
 ## 0.5.0 — 2026-12-30
 
 - Add opt-in, local-only voice sample recording (`recordSamples`, off by default). When enabled under **SayPrompt settings → Global materials → Voice samples**, this browser stores each transcription's raw ASR text, initial SayPrompt-optimized text, optimization outcome/fallback code, and the user message actually sent (via official session events, with panel confirm as a fallback). Nothing is uploaded, logged, or appended to session events.

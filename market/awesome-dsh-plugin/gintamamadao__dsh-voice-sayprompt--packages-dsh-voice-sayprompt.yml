@@ -2,5 +2,5 @@ url: https://github.com/gintamamadao/dsh-voice-sayprompt/tree/main/packages/dsh-
 name: gintamamadao/dsh-voice-sayprompt#dsh-voice-sayprompt
 category: voice
 description:
-  en: 'After the official DSH Voice input transcribes speech, rewrites the transcript into a clearer prompt with a model you already configured and returns it to an editable composer draft, with glossary replacement and fidelity fallback.'
-  zh: '官方语音输入完成转写后，用已配置的模型把转写稿整理成更清晰的 Prompt 并写回可编辑草稿，支持术语表替换与保真回退。'
+  en: 'After the official DSH Voice input transcribes speech, rewrites it into a clearer prompt with a model you already configured and returns it to the editable composer draft. Adds session notes, a selectable glossary built from recent chats or local samples, and fidelity fallback.'
+  zh: '官方语音输入完成转写后，用已配置的模型把文字整理成更清晰的 Prompt 并写回可编辑草稿。支持会话资料、从最近对话或本机样本整理术语表，以及保真回退。'
