@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 — 2026-12-30
 
 - Add a browser-local glossary analysis cache. Recent-conversation analysis now stores each conversation's content fingerprint, summary and suggestions under `voice-prompt-optimizer:session-glossary-cache:v1`, reuses unchanged conversations without calling the model, and sends only new or content-changed conversations (still analyzed in batches per conversation). Sessions that succeed with no suggestions are cached too; failed sessions are not cached and retry on the next click.
 - Make voice-sample glossary suggestions incremental. Samples are fingerprinted under `voice-prompt-optimizer:sample-glossary-cache:v1`; only new or content-changed samples are sent to the model (a changed `finalText` counts as changed content), and cached pending suggestions are passed to the model to avoid duplicates and merged into the result. Clearing voice samples also clears this cache.

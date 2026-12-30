@@ -16,6 +16,7 @@ import type { VoiceConfig } from './config.js'
 import {
   MAX_CACHED_SAMPLE_ENTRIES,
   MAX_CACHED_SESSION_ENTRIES,
+  MAX_CACHED_SESSIONS,
   MAX_GLOSSARY_SUGGESTIONS,
   MAX_LEARN_FIELD_CHARS,
   MAX_LEARN_SAMPLES,
@@ -586,7 +587,7 @@ export function readGlossarySessionsRequest(value: unknown): GlossarySessionsReq
   if (!Array.isArray(value.cache)) return undefined
   const cache: GlossarySessionCacheRecord[] = []
   const seen = new Set<string>()
-  for (const item of value.cache.slice(0, 500)) {
+  for (const item of value.cache.slice(0, MAX_CACHED_SESSIONS)) {
     if (!isRecord(item)) continue
     if (typeof item.sessionId !== 'string' || item.sessionId.trim() === '' || item.sessionId.length > 200) continue
     if (typeof item.fingerprint !== 'string' || item.fingerprint === '' || item.fingerprint.length > 160) continue
