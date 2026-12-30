@@ -3,7 +3,7 @@
 每次升级 **DSH**（或本插件、或官方 Voice input 相关包）后，按这份清单快速回归。
 目标：5 分钟内确认官方语音输入、Prompt 优化、录音完成弹窗与确认发布都仍然可靠。
 
-- 适用基线：DSH `0.4.0-rc.1`，插件 `0.5.0`
+- 适用基线：DSH `0.4.0-rc.1`，插件 `0.5.1`
 - 环境要求：Node.js 22+、pnpm 11
 - 升级前先记录：旧 DSH 版本 → 新 DSH 版本；插件版本/提交；是否升级了 `@deepseek-ai/dsh-*` 实验性语音包
 - 升级前建议先读 DSH 的升级说明，并保留上一个可用的插件版本，方便回退
@@ -35,7 +35,7 @@ pnpm test:sayprompt
 
 - [ ] `include:voice-prompt-optimizer`（`dsh-voice-sayprompt`）为 `enabled: true`、`fiberPhase: "active"`
 - [ ] 插件管理器重载结果无 warning（`set_plugin` 启用或重新安装后）
-- [ ] 「插件」页显示 **SayPrompt**，版本为 `0.5.0`（或本次升级后的版本）
+- [ ] 「插件」页显示 **SayPrompt**，版本为 `0.5.1`（或本次升级后的版本）
 - [ ] 设置侧栏仍有 **SayPrompt 设置** 页面，包含「基础设置 / 全局资料」分类；能读取并保存 `enabled` / `style` / `provider` / `model`，并在「全局资料」保存 `globalPrompt` / `glossary` / `recordSamples`
 - [ ] 实时 Client Slots 检查 `shell.overlay` 时，仍能看到 **`voice-prompt-optimizer-publish`**、`active: true`（若看不到，先刷新页面或重启 DSH 再查）
 

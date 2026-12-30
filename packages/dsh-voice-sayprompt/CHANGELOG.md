@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.1 — 2026-12-30
 
 - Rewrite the README as a shorter, task-oriented guide: add explicit steps for opening SayPrompt settings, separate everyday usage from global materials and privacy, and condense configuration and known limitations.
 - Simplify the plugin description shown in DSH and the marketplace entry, and trim verbose in-app hints without changing behavior.
