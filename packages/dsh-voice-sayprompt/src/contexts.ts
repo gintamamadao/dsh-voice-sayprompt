@@ -61,6 +61,8 @@ export type ReoptimizeResponse =
 export interface VoiceStatusResponse {
   enabled: boolean
   providerId: string
+  /** Present only when local pipeline debug recording is enabled. */
+  debugLog?: boolean
 }
 
 export type LearnMode = 'glossary'

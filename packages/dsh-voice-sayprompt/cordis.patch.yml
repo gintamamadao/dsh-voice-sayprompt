@@ -42,6 +42,11 @@
         # the actually sent message in this browser for later speech-habit
         # analysis. Off by default; never uploaded, export/clear in settings.
         recordSamples: false
+        # Local-only pipeline debug log: stage names, success flags, timing,
+        # char counts and outcome codes. Never stores transcript text, audio,
+        # conversation content or settings. Off by default; view/export/clear
+        # in settings.
+        debugLog: false
 - id: speech-to-text
   name: '@deepseek-ai/dsh-experimental-speech-to-text'
   config:

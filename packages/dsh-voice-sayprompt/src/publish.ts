@@ -14,6 +14,8 @@
 
 import { SAMPLE_FIELD, readSamplePayload } from './samples.js'
 import { COMPLETION_FIELD, readCompletionPayload } from './completion.js'
+import { DEBUG_FIELD, newTraceId, readDebugPayload } from './debug-trace.js'
+import type { DebugPayload, DebugRecorder, DebugStage } from './debug-trace.js'
 import { hasStructuredDraft, resolveStructuredSpan } from './draft-edit.js'
 import type { EditPlan } from './draft-edit.js'
 import type {
@@ -62,6 +64,10 @@ export interface PublishBridgeOptions {
   shouldTrack?: (request: unknown) => boolean | Promise<boolean>
   /** Optional local-only sample recorder (disabled by config unless the user opts in). */
   sampleRecorder?: SampleRecorder
+  /** Optional local-only debug recorder (disabled by config unless the user opts in). */
+  debugRecorder?: DebugRecorder
+  /** Whether local debug recording is currently enabled (used for runs without Host payloads). */
+  debugEnabled?: () => boolean
   /** Push the current session's outline/terms/prompt before one transcription. */
   beforeTranscribe?: (sessionId: string | undefined) => void | Promise<void>
   /**
@@ -80,8 +86,8 @@ export interface PublishBridge {
 
 function withoutInternalFields(result: SpeechTranscribeResult): SpeechTranscribeResult {
   if (!result.ok || result.value === null || typeof result.value !== 'object') return result
-  if (!(SAMPLE_FIELD in result.value) && !(COMPLETION_FIELD in result.value)) return result
-  const { [SAMPLE_FIELD]: _sample, [COMPLETION_FIELD]: _completion, ...value } = result.value
+  if (!(SAMPLE_FIELD in result.value) && !(COMPLETION_FIELD in result.value) && !(DEBUG_FIELD in result.value)) return result
+  const { [SAMPLE_FIELD]: _sample, [COMPLETION_FIELD]: _completion, [DEBUG_FIELD]: _debug, ...value } = result.value
   return { ...result, value }
 }
 
@@ -103,6 +109,8 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
   let disposed = false
   /** How the current ready panel may write back to the official draft. Reset on every new run. */
   let editPlan: EditPlan = { mode: 'plain' }
+  /** Debug trace for the current run, when local debug recording is enabled. */
+  let activeTraceId: string | undefined
   const messageWatchers = new Map<string, () => void>()
 
   const publish = (next: PublishState): void => {
@@ -110,6 +118,11 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
     for (const listener of [...listeners]) {
       try { listener() } catch { /* a broken subscriber must not break transcription */ }
     }
+  }
+
+  const appendDebug = (traceId: string | undefined, stage: DebugStage): void => {
+    if (traceId === undefined || options.debugRecorder === undefined) return
+    try { options.debugRecorder.append(traceId, stage) } catch { /* debug recording is best-effort */ }
   }
 
   const cancelScheduled = (): void => {
@@ -227,11 +240,34 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
     }
     const captured = captureDraft(sessionId)
     editPlan = { mode: 'plain' }
+    activeTraceId = undefined
     publish({ phase: 'transcribing', hidden: false, sessionId })
     try {
       const result = await originalTranscribe(request, signal)
       if (run === generation && !disposed) {
         const text = result.ok && typeof result.value?.text === 'string' ? result.value.text : ''
+        const debugPayload: DebugPayload | undefined = result.ok && result.value !== null && typeof result.value === 'object'
+          ? readDebugPayload(result.value[DEBUG_FIELD])
+          : undefined
+        if (debugPayload !== undefined && options.debugRecorder !== undefined) {
+          try { options.debugRecorder.record(debugPayload, sessionId) } catch { /* debug recording is best-effort */ }
+          activeTraceId = debugPayload.traceId
+        } else if (debugPayload === undefined && options.debugEnabled?.() === true && options.debugRecorder !== undefined) {
+          const missingText = !result.ok || text.trim() === ''
+          try {
+            activeTraceId = options.debugRecorder.record({
+              traceId: newTraceId(),
+              at: new Date().toISOString(),
+              stages: [{
+                name: 'transcribe',
+                ok: !missingText,
+                code: missingText ? (result.ok ? 'empty-result' : 'remote-failure') : undefined,
+              }],
+            }, sessionId)
+          } catch {
+            activeTraceId = undefined
+          }
+        }
         if (result.ok && result.value !== null && typeof result.value === 'object') {
           const payload = readSamplePayload(result.value[SAMPLE_FIELD])
           if (payload !== undefined && options.sampleRecorder !== undefined && text.trim() !== '') {
@@ -270,6 +306,7 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
               phase: 'ready',
               hidden: state.hidden,
               sessionId: readySessionId,
+              ...(activeTraceId === undefined ? {} : { traceId: activeTraceId }),
               ...(completion?.repaired === undefined ? {} : { repaired: completion.repaired }),
               ...(completion?.missing === undefined ? {} : { missing: completion.missing }),
             }
@@ -280,6 +317,10 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
               if (span !== undefined && editablePhase && typeof actions?.insertText === 'function') {
                 editPlan = { mode: 'replace-span', span }
                 const before = completion?.before
+                appendDebug(activeTraceId, {
+                  name: 'panel', ok: true,
+                  detail: `mode=replace-span, chars=${insertedText.length}`,
+                })
                 publish({
                   ...base,
                   text: insertedText,
@@ -289,6 +330,10 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
                 })
               } else {
                 editPlan = { mode: 'read-only' }
+                appendDebug(activeTraceId, {
+                  name: 'panel', ok: true,
+                  detail: `mode=read-only, chars=${insertedText.length}`,
+                })
                 publish({
                   ...base,
                   text: insertedText,
@@ -313,6 +358,10 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
                   beforeText = before
                 }
               }
+              appendDebug(activeTraceId, {
+                name: 'panel', ok: true,
+                detail: `mode=plain, fullDraft=${showsFullDraft ? 'true' : 'false'}, chars=${displayText.length}`,
+              })
               publish({
                 ...base,
                 text: displayText,
@@ -328,6 +377,18 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
       }
       return withoutInternalFields(result)
     } catch (error) {
+      if (run === generation && !disposed && activeTraceId === undefined
+        && options.debugEnabled?.() === true && options.debugRecorder !== undefined) {
+        try {
+          options.debugRecorder.record({
+            traceId: newTraceId(),
+            at: new Date().toISOString(),
+            stages: [{ name: 'transcribe', ok: false, code: 'transcribe-error' }],
+          }, sessionId)
+        } catch { /* debug recording is best-effort */ }
+      } else if (run === generation && !disposed) {
+        appendDebug(activeTraceId, { name: 'transcribe', ok: false, code: 'transcribe-error' })
+      }
       if (run === generation && !disposed) publish({ phase: 'idle', hidden: false })
       throw error
     }
@@ -367,10 +428,12 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
       const current = currentSessionId()
       const sessionId = state.sessionId ?? current
       if (sessionId === undefined || current === undefined) {
+        appendDebug(state.traceId, { name: 'confirm', ok: false, code: 'no-session' })
         publish({ ...state, error: 'no-session' })
         return
       }
       if (current !== sessionId) {
+        appendDebug(state.traceId, { name: 'confirm', ok: false, code: 'session-changed' })
         publish({ ...state, error: 'session-changed' })
         return
       }
@@ -381,6 +444,7 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
         sessionScope = undefined
       }
       if (sessionScope === undefined) {
+        appendDebug(state.traceId, { name: 'confirm', ok: false, code: 'no-session' })
         publish({ ...state, error: 'no-session' })
         return
       }
@@ -393,6 +457,7 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
           // rewrite its transcript range. Submit the official draft unchanged.
         } else if (editPlan.mode === 'replace-span') {
           if (target !== state.text && !applyStructuredEdit(input, target)) {
+            appendDebug(state.traceId, { name: 'confirm', ok: false, code: 'draft-changed' })
             publish({ ...state, error: 'draft-changed' })
             return
           }
@@ -414,6 +479,10 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
           if (nextDraft !== draft) input.setDraft(nextDraft)
         }
         input.submit()
+        appendDebug(state.traceId, {
+          name: 'confirm', ok: true,
+          detail: `edited=${typeof editedText === 'string' && editedText !== state.text ? 'true' : 'false'}`,
+        })
         try {
           options.sampleRecorder?.markFinal(sessionId, nextDraft, 'panel')
         } catch {
@@ -422,11 +491,16 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
         stopWatcher(sessionId)
         publish({ phase: 'idle', hidden: false })
       } catch {
+        appendDebug(state.traceId, { name: 'confirm', ok: false, code: 'send-failed' })
         publish({ ...state, error: 'send-failed' })
       }
     },
     dismiss(editedText?: string): void {
       if (state.phase === 'idle') return
+      appendDebug(state.traceId, {
+        name: 'dismiss', ok: true,
+        detail: `phase=${state.phase}, edited=${typeof editedText === 'string' && state.phase === 'ready' && typeof state.text === 'string' && editedText !== state.text ? 'true' : 'false'}`,
+      })
       if (state.phase === 'ready'
         && typeof editedText === 'string'
         && typeof state.text === 'string'
@@ -508,6 +582,7 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
       if (disposed) return
       disposed = true
       generation += 1
+      activeTraceId = undefined
       cancelScheduled()
       for (const stop of [...messageWatchers.values()]) {
         try { stop() } catch { /* watcher teardown is best-effort */ }

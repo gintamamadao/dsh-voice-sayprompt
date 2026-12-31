@@ -27,6 +27,8 @@ export interface PublishState {
   readOnly?: boolean
   sessionId?: string
   error?: PublishError
+  /** Local debug-log correlation id, present only while debug recording is on. */
+  traceId?: string
 }
 
 export interface PublishController {

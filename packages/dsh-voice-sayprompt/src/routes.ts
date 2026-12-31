@@ -106,6 +106,7 @@ export function createVoiceContextRoutes(
           return json({
             enabled: config.enabled,
             providerId: config.providerId,
+            ...(config.debugLog ? { debugLog: true } : {}),
           } satisfies VoiceStatusResponse)
         } catch (error) {
           const reason = error instanceof Error ? error.message : String(error)

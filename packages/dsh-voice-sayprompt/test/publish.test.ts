@@ -542,6 +542,65 @@ describe('createPublishBridge', () => {
     })
   })
 
+  it('records debug stages from opted-in Host metadata, strips it, and appends panel and confirm stages', async () => {
+    const recorded: Array<{ payload: any; sessionId?: string }> = []
+    const appended: Array<{ traceId: string; stage: any }> = []
+    const h = makeHarness('前缀：', {
+      debugRecorder: {
+        record(payload: any, sessionId?: string) { recorded.push({ payload, sessionId }); return payload.traceId },
+        append(traceId: string, stage: any) { appended.push({ traceId, stage }) },
+      },
+    })
+    const at = new Date().toISOString()
+    const pending = h.speech.transcribe({}, new AbortController().signal)
+    h.setResult({
+      ok: true,
+      value: {
+        text: '优化后的文本',
+        saypromptDebug: {
+          traceId: 'trace-1',
+          at,
+          stages: [
+            { name: 'recognize', ok: true, ms: 12, detail: 'provider=deepseek-asr, chars=4' },
+            { name: 'optimize', ok: true, ms: 30, detail: 'style=prompt, route=p/m, chars=4->6' },
+          ],
+        },
+      },
+    })
+    const result = await pending
+    expect(result).toEqual({ ok: true, value: { text: '优化后的文本' } })
+    expect(recorded).toHaveLength(1)
+    expect(recorded[0].sessionId).toBe('s1')
+    expect(recorded[0].payload.traceId).toBe('trace-1')
+
+    h.setDraft('前缀：优化后的文本')
+    h.scheduler.runAll()
+    expect(h.bridge.controller.getSnapshot().traceId).toBe('trace-1')
+    expect(appended.some(entry => entry.stage.name === 'panel')).toBe(true)
+
+    h.bridge.controller.confirm('前缀：优化后的文本')
+    expect(appended.some(entry => entry.stage.name === 'confirm' && entry.stage.ok === true)).toBe(true)
+    expect(appended.every(entry => entry.traceId === 'trace-1')).toBe(true)
+  })
+
+  it('records a client-side debug failure when the official transcription throws', async () => {
+    const recorded: Array<{ payload: any; sessionId?: string }> = []
+    const h = makeHarness('你好', {
+      debugEnabled: () => true,
+      debugRecorder: {
+        record(payload: any, sessionId?: string) { recorded.push({ payload, sessionId }); return payload.traceId },
+        append() {},
+      },
+    })
+    h.setImpl(async () => { throw new Error('recognition unavailable') })
+    await expect(h.speech.transcribe({}, new AbortController().signal)).rejects.toThrow('recognition unavailable')
+    expect(recorded).toHaveLength(1)
+    expect(recorded[0].payload.stages).toEqual([
+      { name: 'transcribe', ok: false, code: 'transcribe-error' },
+    ])
+    expect(h.bridge.controller.getSnapshot()).toEqual({ phase: 'idle', hidden: false })
+  })
+
   it('keeps a fidelity fallback missing count visible even when the text is unchanged', async () => {
     const h = makeHarness('原文')
     const result = await (async () => {

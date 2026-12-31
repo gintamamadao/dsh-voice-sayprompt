@@ -116,6 +116,24 @@ export const CSS = `
 .vpo-stat strong { font-size: 15px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .vpo-stat span { font-size: 11.5px; color: var(--dsw-alias-label-secondary); }
 .vpo-privacy-line { margin: 0; padding: 9px 12px; border-radius: 9px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.55; }
+.vpo-runtime-warning { margin: 8px 0; padding: 9px 12px; border: 1px solid var(--dsw-alias-state-warning-primary, #b45309); border-radius: 8px; background: var(--dsw-alias-bg-layer-2); font-size: 12.5px; line-height: 1.55; }
+.vpo-runtime-warning strong { display: block; margin-bottom: 2px; font-size: 13px; }
+.vpo-runtime-warning p { margin: 0; }
+.vpo-debug-stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+.vpo-debug-stats.is-dim { opacity: .45; }
+.vpo-debug-list { display: flex; flex-direction: column; gap: 6px; max-height: 320px; overflow: auto; }
+.vpo-debug-entry { border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; padding: 6px 9px; font-size: 12px; }
+.vpo-debug-entry summary { cursor: pointer; color: var(--dsw-alias-label-secondary); }
+.vpo-debug-stages { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+.vpo-debug-stage { display: grid; grid-template-columns: 108px 48px 62px 1fr; gap: 6px; align-items: baseline; font-size: 11.5px; }
+.vpo-debug-stage-name { font-weight: 600; }
+.vpo-debug-ok { color: var(--dsw-alias-state-success-primary, #16a34a); }
+.vpo-debug-bad { color: var(--dsw-alias-state-error-primary, #dc2626); }
+.vpo-debug-detail { grid-column: 1 / -1; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+.vpo-localdata-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding-top: 12px; border-top: 1px solid var(--dsw-alias-border-l1); }
+.vpo-localdata-row .vpo-label { display: block; font-size: 13px; font-weight: 600; }
+.vpo-localdata-row .vpo-hint { margin: 3px 0 0; max-width: 620px; line-height: 1.55; }
+.vpo-localdata-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; flex: none; }
 
 .vpo-publish-root { position: fixed; inset: 0; z-index: 1000; pointer-events: none; }
 .vpo-publish-dialog { position: absolute; top: 64px; right: 16px; z-index: 1; display: flex; flex-direction: column; gap: 12px; width: min(460px, calc(100vw - 32px)); max-height: min(52vh, calc(100vh - 88px)); overflow: hidden; box-sizing: border-box; padding: 20px 20px 14px; border-radius: var(--dsw-radius-panel, 16px); background: var(--dsw-alias-bg-layer-2, #ffffff); box-shadow: var(--dsw-elevation-prominent, 0 12px 40px rgba(0,0,0,0.24)); color: var(--dsw-alias-label-primary); font-size: 14px; line-height: 1.55; outline: none; pointer-events: auto; }

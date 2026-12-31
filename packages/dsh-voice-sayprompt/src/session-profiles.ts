@@ -175,6 +175,18 @@ export function clearSessionPromptProfile(sessionId: string): boolean {
   }
 }
 
+/** Remove every locally saved session profile (the Host's active slot is cleared on the next sync). */
+export function clearAllSessionPromptProfiles(): boolean {
+  const store = storage()
+  if (store === undefined) return false
+  try {
+    store.removeItem(SESSION_PROMPTS_STORAGE_KEY)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** Context object sent to the Host for one optimization or transcription. */
 export function profileContext(profile: SessionPromptProfile | undefined): SessionPromptContext | null {
   if (profile === undefined) return null

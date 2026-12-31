@@ -278,6 +278,7 @@ export function createVoiceContextsApi(options: VoiceContextsApiOptions = {}): V
         return {
           enabled: body.enabled,
           providerId: body.providerId,
+          ...(body.debugLog === true ? { debugLog: true } : {}),
         }
       } catch {
         return undefined

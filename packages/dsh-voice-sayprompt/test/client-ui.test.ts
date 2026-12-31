@@ -12,6 +12,8 @@ import {
   loadSampleGlossaryMemory,
   loadSessionGlossaryCache,
 } from '../src/analysis-cache.js'
+import { DEBUG_LOG_STORAGE_KEY, recordDebugPayload } from '../src/debug-log.js'
+import { SESSION_PROMPTS_STORAGE_KEY } from '../src/session-profiles.js'
 
 ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -31,6 +33,7 @@ const BASE_VALUE = {
   fidelityCheck: true,
   cleanFillers: false,
   recordSamples: false,
+  debugLog: false,
 }
 
 function setup() {
@@ -142,7 +145,7 @@ async function openGlobal(container: HTMLElement): Promise<void> {
   await act(async () => { tab.click() })
 }
 
-async function openGlobalPane(container: HTMLElement, pane: 'prompt' | 'terms' | 'samples'): Promise<void> {
+async function openGlobalPane(container: HTMLElement, pane: 'prompt' | 'terms' | 'samples' | 'debug'): Promise<void> {
   await openGlobal(container)
   const tab = container.querySelector<HTMLButtonElement>(`#vpo-global-tab-${pane}`)!
   await act(async () => { tab.click() })
@@ -178,6 +181,76 @@ describe('voice optimizer settings registration', () => {
       form: expect.any(Object),
       contextsApi: expect.any(Object),
     })
+  })
+})
+
+describe('debug log and local data controls', () => {
+  it('renders the debug tab, commits the switch, shows stages and clears records', async () => {
+    const { registrations } = setup()
+    componentForTest = registrations[0].component
+    recordDebugPayload({
+      traceId: 'trace-ui',
+      at: '2026-12-31T10:00:00.000Z',
+      stages: [
+        { name: 'recognize', ok: true, ms: 12, detail: 'provider=deepseek-asr, chars=5' },
+        { name: 'optimize', ok: false, code: 'timeout', ms: 20000, detail: 'style=prompt' },
+      ],
+    }, 'session-abcdef123')
+    const form = makeForm({ ...BASE_VALUE, debugLog: true })
+    const container = await render({ t: (key: string) => key, form })
+    await flush()
+    await openGlobalPane(container, 'debug')
+    const toggle = container.querySelector<HTMLInputElement>('#vpo-debug-log')!
+    expect(toggle.checked).toBe(true)
+    expect(container.textContent).toContain('debugStageRecognize')
+    expect(container.textContent).toContain('debugStageOptimize')
+    expect(container.textContent).toContain('timeout')
+    expect(container.textContent).toContain('provider=deepseek-asr, chars=5')
+    await act(async () => { toggle.click() })
+    expect(form.calls).toContainEqual(['debugLog', false])
+
+    await act(async () => { buttonByText(container, 'debugLogClear')!.click() })
+    expect(buttonByText(container, 'debugLogClearConfirm')).toBeDefined()
+    await act(async () => { buttonByText(container, 'debugLogClearConfirm')!.click() })
+    await flush()
+    expect(localStorage.getItem(DEBUG_LOG_STORAGE_KEY)).toBeNull()
+    expect(container.querySelector('.vpo-notice')!.textContent).toBe('debugLogCleared')
+  })
+
+  it('clears local session notes and the conversation glossary cache without touching samples', async () => {
+    const { registrations } = setup()
+    componentForTest = registrations[0].component
+    localStorage.setItem(SESSION_PROMPTS_STORAGE_KEY, JSON.stringify({
+      s1: {
+        sessionId: 's1',
+        updatedAt: '2026-12-31T10:00:00.000Z',
+        outline: 'o',
+        terms: [],
+        prompt: 'p',
+      },
+    }))
+    localStorage.setItem(SESSION_GLOSSARY_CACHE_KEY, JSON.stringify([]))
+    localStorage.setItem(SAMPLE_STORAGE_KEY, JSON.stringify([]))
+    const container = await render({ t: (key: string) => key, form: makeForm(BASE_VALUE) })
+    await flush()
+    await openGlobalPane(container, 'samples')
+    await act(async () => { buttonByText(container, 'sessionDataClear')!.click() })
+    expect(buttonByText(container, 'sessionDataClearConfirm')).toBeDefined()
+    await act(async () => { buttonByText(container, 'sessionDataClearConfirm')!.click() })
+    await flush()
+    expect(localStorage.getItem(SESSION_PROMPTS_STORAGE_KEY)).toBeNull()
+    expect(localStorage.getItem(SESSION_GLOSSARY_CACHE_KEY)).toBeNull()
+    expect(localStorage.getItem(SAMPLE_STORAGE_KEY)).not.toBeNull()
+  })
+
+  it('shows a visible degradation notice when the completion bridge is unavailable', async () => {
+    const { registrations } = setup()
+    componentForTest = registrations[0].component
+    const container = await render({ t: (key: string) => key, form: makeForm(BASE_VALUE) })
+    await flush()
+    expect(container.textContent).toContain('runtimeDegradedTitle')
+    expect(container.querySelector('.vpo-runtime-warning')?.getAttribute('data-runtime-status'))
+      .toBe('bridge-unavailable')
   })
 })
 

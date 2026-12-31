@@ -2,5 +2,5 @@ url: https://github.com/gintamamadao/dsh-voice-sayprompt/tree/main/packages/dsh-
 name: gintamamadao/dsh-voice-sayprompt#dsh-voice-sayprompt
 category: voice
 description:
-  en: 'After the official DSH Voice input transcribes speech, rewrites it into a clearer prompt with a model you already configured and returns it to the editable composer draft. Adds original-text comparison and restore, fidelity repair, structured-draft protection, session notes and a selectable glossary built from recent chats or local samples.'
-  zh: '官方语音输入完成转写后，用已配置的模型把文字整理成更清晰的 Prompt 并写回可编辑草稿。支持原文对照与恢复、保真修复、结构化草稿保护、会话资料与术语表整理。'
+  en: 'After the official DSH Voice input transcribes speech, rewrites it into a clearer prompt with a model you already configured and returns it to the editable composer draft. Adds original-text comparison and restore, fidelity repair, structured-draft protection, session notes, a selectable glossary built from recent chats or local samples, and an opt-in local debug log that records stage metadata only.'
+  zh: '官方语音输入完成转写后，用已配置的模型把文字整理成更清晰的 Prompt 并写回可编辑草稿。支持原文对照与恢复、保真修复、结构化草稿保护、会话资料、术语表整理，以及默认关闭、只记录各阶段元数据的本机调试记录。'

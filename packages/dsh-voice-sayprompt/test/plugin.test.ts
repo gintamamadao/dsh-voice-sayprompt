@@ -229,6 +229,40 @@ test('local sample metadata is omitted by default and attached only when recordi
   await dispose(disabled)
 })
 
+test('debug metadata is omitted by default and attached only when debugLog is enabled', async () => {
+  const off = makeWorld()
+  apply(off.ctx, {})
+  const offProvider = off.registered.get(SELF)
+  const offResult = await offProvider.transcribe({ audio: new Uint8Array([1]), language: 'zh' }, new AbortController().signal)
+  assert.equal('saypromptDebug' in offResult, false)
+  await dispose(off)
+
+  const on = makeWorld()
+  apply(on.ctx, { debugLog: true })
+  const onProvider = on.registered.get(SELF)
+  const onResult = await onProvider.transcribe({ audio: new Uint8Array([1]), language: 'zh' }, new AbortController().signal)
+  assert.equal(onResult.text, OPTIMIZED)
+  const debug = onResult.saypromptDebug
+  assert.equal(typeof debug.traceId, 'string')
+  assert.ok(Number.isNaN(Date.parse(debug.at)) === false)
+  assert.deepEqual(debug.stages.map(stage => stage.name), ['recognize', 'optimize'])
+  assert.equal(debug.stages[0].ok, true)
+  assert.match(debug.stages[0].detail, /provider=deepseek-asr/)
+  assert.match(debug.stages[0].detail, new RegExp(`chars=${RAW.length}`))
+  assert.equal(debug.stages[1].ok, true)
+  assert.match(debug.stages[1].detail, /style=prompt/)
+  const serialized = JSON.stringify(debug)
+  assert.doesNotMatch(serialized, /会议内容|待办事项/)
+  await dispose(on)
+
+  const statusWorld = makeWorld()
+  apply(statusWorld.ctx, { debugLog: true })
+  const statusRoute = statusWorld.routes.find(route => route.path === STATUS_ROUTE)
+  const statusResponse = await statusRoute.fetch(new Request(`http://localhost${STATUS_ROUTE}`))
+  assert.deepEqual(await statusResponse.json(), { enabled: true, providerId: SELF, debugLog: true })
+  await dispose(statusWorld)
+})
+
 test('a synced session context is sent to the optimizer for the next transcription only', async () => {
   const world = makeWorld()
   apply(world.ctx, { globalPrompt: '全局规则' })

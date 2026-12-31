@@ -20,6 +20,7 @@ import {
 } from './contexts.js'
 import type { GlossarySuggestion } from './contexts.js'
 import {
+  clearSessionGlossaryCache,
   clearSampleGlossaryMemory,
   loadSampleGlossaryMemory,
   loadSessionGlossaryCache,
@@ -28,6 +29,22 @@ import {
   saveSampleGlossaryMemory,
   toSessionCacheRecords,
 } from './analysis-cache.js'
+import {
+  appendDebugStage,
+  clearDebugLog,
+  countDebugLog,
+  exportDebugLog,
+  loadDebugLog,
+  recordDebugPayload,
+  subscribeDebugLog,
+} from './debug-log.js'
+import type { DebugRecorder } from './debug-trace.js'
+import {
+  getRuntimeStatus,
+  setBridgeState,
+  setRoutesState,
+  subscribeRuntimeStatus,
+} from './runtime-status.js'
 import { fingerprintSample } from './fingerprint.js'
 import { normalizeLocalStorage } from './local-normalize.js'
 import { parseGlossary } from './glossary.js'
@@ -41,7 +58,7 @@ import type {
   SessionInputLike,
   SpeechRemoteLike,
 } from './publish.js'
-import { getSessionPromptProfile, profileContext } from './session-profiles.js'
+import { clearAllSessionPromptProfiles, getSessionPromptProfile, profileContext } from './session-profiles.js'
 import {
   addVoiceSample,
   clearVoiceSamples,
@@ -170,6 +187,37 @@ const h = React.createElement
       cleanFillersHint: '优化前先在本地去掉「嗯、呃」等明显口头禅；不调用模型，模型回退时也生效。默认关闭。',
       recordSamples: '记录本机语音样本',
       recordSamplesHint: '默认关闭。仅保存在本机浏览器、不会上传；用于整理术语表建议，不会自动修改术语表。',
+      debugLog: '记录本机调试日志',
+      debugLogHint: '默认关闭。开启后每次经过 SayPrompt 的转写会记录各阶段是否成功、耗时、字符数、识别器与模型路由、回退码和浮层操作；不记录转写原文、优化后文本、音频、会话内容或设置值，不联网。',
+      debugLogOffNote: '调试记录已关闭，之前的记录仍保留在本机，可导出或清空。',
+      debugLogEmpty: '还没有调试记录。开启后记录一次 SayPrompt 转写即可查看。',
+      debugLogPrivacy: '仅保存在本机浏览器：最多 100 条 / 10 万字符，超出按最旧淘汰；本机数据分区限额合计 160 万字符。只包含阶段名、成功标志、耗时、字符数、识别器与模型 id、结果码与浮层操作，不包含文本内容。',
+      debugLogCountLabel: '条记录',
+      debugLogLatestLabel: '最近记录',
+      debugLogStagesLabel: '阶段',
+      debugLogOk: '成功',
+      debugLogFailed: '失败',
+      debugLogExport: '导出 JSON',
+      debugLogExported: '已导出调试记录。',
+      debugLogExportFailed: '导出失败，请检查浏览器是否允许下载文件。',
+      debugLogClear: '清空记录',
+      debugLogClearConfirm: '确认清空',
+      debugLogClearCancel: '取消',
+      debugLogCleared: '已清空本机调试记录。',
+      debugStageRecognize: '识别',
+      debugStageOptimize: '优化',
+      debugStageFidelityRepair: '保真修复',
+      debugStageLengthRepair: '长度压缩',
+      debugStagePanel: '浮层就绪',
+      debugStageReoptimize: '重新优化',
+      debugStageConfirm: '确认发送',
+      debugStageDismiss: '暂不发送',
+      debugStageTranscribe: '转写',
+      sessionDataTitle: '本机会话资料与整理缓存',
+      sessionDataHint: '清空本机保存的会话提纲/术语/Prompt 与对话术语整理缓存；不影响语音样本、全局 Prompt、术语表或调试记录。下一次录音前会重新同步。',
+      sessionDataClear: '清空会话资料与缓存',
+      sessionDataClearConfirm: '确认清空',
+      sessionDataCleared: '已清空本机会话资料与整理缓存。',
       samplesExport: '导出 JSON',
       samplesClear: '清空记录',
       samplesClearConfirm: '确认清空',
@@ -210,6 +258,7 @@ const h = React.createElement
       globalTabPrompt: '全局 Prompt',
       globalTabTerms: '术语表',
       globalTabSamples: '语音样本',
+      globalTabDebug: '调试记录',
       globalPromptRoleLabel: '全局附加 Prompt（可选）',
       globalPromptTopHint: '可选追加；只使用内置 Prompt 时留空即可',
       globalPromptPlaceholder: '可选：补充跨会话的角色、领域或风格要求，例如「你是材料工艺研发助理」；留空即只用内置默认 Prompt。',
@@ -263,7 +312,7 @@ const h = React.createElement
       globalSamplesCharsLabel: '字符',
       globalSamplesLatestLabel: '最近记录',
       globalSamplesLocalNote: '样本仅保存在本机',
-      globalSamplesPrivacy: '本机存储：原始转写、优化后文本与最终发送内容，最多 300 条 / 80 万字符。本机数据分区限额，合计不超过 150 万字符，超出按最旧优先淘汰。只有点击「从语音样本整理建议」时，才发送最近最多 30 条给已配置的模型。',
+      globalSamplesPrivacy: '本机存储：原始转写、优化后文本与最终发送内容，最多 300 条 / 80 万字符。本机数据分区限额，合计不超过 160 万字符，超出按最旧优先淘汰。只有点击「从语音样本整理建议」时，才发送最近最多 30 条给已配置的模型。',
       samplesClearCancel: '取消',
       publishSessionChip: '会话资料',
       publishSessionChipConfigured: '会话资料：已配置（仅当前会话生效）',
@@ -318,6 +367,10 @@ const h = React.createElement
       reoptErrorFidelity: '模型结果未通过保真校验，已保留当前文本。',
       reoptErrorShort: '文本太短，未重新优化。',
       reoptErrorNetwork: '无法连接优化服务，请稍后重试。',
+      runtimeDegradedTitle: '部分功能不可用',
+      runtimeDegradedBridge: '完成浮层不可用：插件无法连接到当前 DSH 的语音输入接口。语音转写、Prompt 优化和设置页仍可用，你可以在官方输入框手动发送；请更新插件或重载 DSH，并查看升级清单。',
+      runtimeDegradedRoutes: '优化与整理路由不可用：重新优化、会话资料和术语整理可能失败。语音转写与 Prompt 优化仍可用；请重载 DSH 或更新插件。',
+      runtimeDegradedBoth: '完成浮层与优化整理路由都不可用：可继续使用官方语音转写和输入框，但重新优化、会话资料与术语整理不可用。请更新插件或重载 DSH，并查看升级清单。',
     }
 
     const EN: Dictionary = {
@@ -356,6 +409,37 @@ const h = React.createElement
       cleanFillersHint: 'Remove obvious fillers such as “um” and “uh” locally before optimization. No model call; still applies when the model falls back. Off by default.',
       recordSamples: 'Record voice samples on this device',
       recordSamplesHint: 'Off by default. Stored only in this browser and never uploaded; used for glossary suggestions, never changes the glossary automatically.',
+      debugLog: 'Record local debug log',
+      debugLogHint: 'Off by default. When on, each transcription that goes through SayPrompt records whether each stage succeeded, timing, character counts, recognizer and model ids, fallback codes and panel actions. Transcript text, optimized text, audio, conversation content and settings are never recorded, and nothing is uploaded.',
+      debugLogOffNote: 'Debug recording is off. Previous records stay on this device and can still be exported or cleared.',
+      debugLogEmpty: 'No debug records yet. Turn recording on, then run one SayPrompt transcription.',
+      debugLogPrivacy: 'Stored only in this browser: up to 100 records / 100,000 characters, oldest dropped first; all local data is capped at 1.6 million characters. Records contain stage names, success flags, timings, character counts, recognizer and model ids, outcome codes and panel actions — never text content.',
+      debugLogCountLabel: 'records',
+      debugLogLatestLabel: 'Last recorded',
+      debugLogStagesLabel: 'stages',
+      debugLogOk: 'ok',
+      debugLogFailed: 'failed',
+      debugLogExport: 'Export JSON',
+      debugLogExported: 'Debug log exported.',
+      debugLogExportFailed: 'Export failed. Check whether the browser allows downloads.',
+      debugLogClear: 'Clear records',
+      debugLogClearConfirm: 'Confirm clear',
+      debugLogClearCancel: 'Cancel',
+      debugLogCleared: 'Local debug log cleared.',
+      debugStageRecognize: 'Recognition',
+      debugStageOptimize: 'Optimization',
+      debugStageFidelityRepair: 'Fidelity repair',
+      debugStageLengthRepair: 'Length compression',
+      debugStagePanel: 'Panel ready',
+      debugStageReoptimize: 'Re-optimize',
+      debugStageConfirm: 'Confirm & send',
+      debugStageDismiss: 'Dismiss',
+      debugStageTranscribe: 'Transcription',
+      sessionDataTitle: 'Local session notes and analysis cache',
+      sessionDataHint: 'Clear the locally saved session outline/terms/prompt and the conversation glossary cache. Voice samples, the global prompt, the glossary and the debug log are untouched. Notes re-sync before the next recording.',
+      sessionDataClear: 'Clear session notes and cache',
+      sessionDataClearConfirm: 'Confirm clear',
+      sessionDataCleared: 'Local session notes and analysis cache cleared.',
       samplesExport: 'Export JSON',
       samplesClear: 'Clear records',
       samplesClearConfirm: 'Confirm clear',
@@ -396,6 +480,7 @@ const h = React.createElement
       globalTabPrompt: 'Global prompt',
       globalTabTerms: 'Glossary',
       globalTabSamples: 'Voice samples',
+      globalTabDebug: 'Debug log',
       globalPromptRoleLabel: 'Extra global prompt (optional)',
       globalPromptTopHint: 'Optional addition; leave empty to use the built-in prompt only',
       globalPromptPlaceholder: 'Optional: add cross-session role, domain or style instructions, for example “You are a materials R&D assistant”. Leave empty to use only the built-in default prompt.',
@@ -449,7 +534,7 @@ const h = React.createElement
       globalSamplesCharsLabel: 'characters',
       globalSamplesLatestLabel: 'Last recorded',
       globalSamplesLocalNote: 'Samples stay on this device',
-      globalSamplesPrivacy: 'Stored locally: raw transcripts, optimized text and final sent text, up to 300 records / 800,000 characters. All local data is capped at 1.5 million characters across separate per-key quotas, oldest first. Only when you choose “Suggest from voice samples” are up to the 30 most recent records sent to your configured model.',
+      globalSamplesPrivacy: 'Stored locally: raw transcripts, optimized text and final sent text, up to 300 records / 800,000 characters. All local data is capped at 1.6 million characters across separate per-key quotas, oldest first. Only when you choose “Suggest from voice samples” are up to the 30 most recent records sent to your configured model.',
       samplesClearCancel: 'Cancel',
       publishSessionChip: 'Session notes',
       publishSessionChipConfigured: 'Session notes: configured (this session only)',
@@ -504,6 +589,10 @@ const h = React.createElement
       reoptErrorFidelity: 'The model answer failed the fidelity check. The current text was kept.',
       reoptErrorShort: 'The text is too short to re-optimize.',
       reoptErrorNetwork: 'Could not reach the optimization service. Try again.',
+      runtimeDegradedTitle: 'Some features are unavailable',
+      runtimeDegradedBridge: 'The completion panel is unavailable: the plugin could not connect to this DSH version\'s Voice input interface. Transcription, prompt optimization and settings still work, and you can send from the composer. Update the plugin or reload DSH, then check the upgrade checklist.',
+      runtimeDegradedRoutes: 'The optimization and analysis routes are unavailable: re-optimization, session notes and glossary analysis may fail. Transcription and prompt optimization still work. Reload DSH or update the plugin.',
+      runtimeDegradedBoth: 'Both the completion panel and the optimization/analysis routes are unavailable. Official Voice input and the composer still work, but re-optimization, session notes and glossary analysis do not. Update the plugin or reload DSH, then check the upgrade checklist.',
     }
 
     function learnSamplePayload(): Array<{
@@ -551,6 +640,21 @@ const h = React.createElement
       return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
     }
 
+    function debugStageLabel(t: Translate, name: string): string {
+      switch (name) {
+        case 'recognize': return t('debugStageRecognize')
+        case 'optimize': return t('debugStageOptimize')
+        case 'fidelity-repair': return t('debugStageFidelityRepair')
+        case 'length-repair': return t('debugStageLengthRepair')
+        case 'panel': return t('debugStagePanel')
+        case 'reoptimize': return t('debugStageReoptimize')
+        case 'confirm': return t('debugStageConfirm')
+        case 'dismiss': return t('debugStageDismiss')
+        case 'transcribe': return t('debugStageTranscribe')
+        default: return name
+      }
+    }
+
     function sampleCharCount(samples: ReturnType<typeof loadVoiceSamples>): number {
       return samples.reduce((total, sample) => (
         total + sample.raw.length + sample.optimized.length + (sample.finalText?.length ?? 0)
@@ -582,11 +686,15 @@ const h = React.createElement
       const read = React.useCallback(() => form.getSnapshot(), [form])
       const snap = React.useSyncExternalStore(subscribe, read, read)
       const sampleCount = React.useSyncExternalStore(subscribeVoiceSamples, countVoiceSamples, countVoiceSamples)
+      const debugCount = React.useSyncExternalStore(subscribeDebugLog, countDebugLog, countDebugLog)
+      const runtime = React.useSyncExternalStore(subscribeRuntimeStatus, getRuntimeStatus, getRuntimeStatus)
       const [notice, setNotice] = React.useState<{ ok: boolean; text: string } | null>(null)
       const [busy, setBusy] = React.useState(false)
       const [confirmClear, setConfirmClear] = React.useState(false)
+      const [debugConfirmClear, setDebugConfirmClear] = React.useState(false)
+      const [sessionClearConfirm, setSessionClearConfirm] = React.useState(false)
       const [section, setSection] = React.useState<'basic' | 'global'>('basic')
-      const [globalTab, setGlobalTab] = React.useState<'prompt' | 'terms' | 'samples'>('prompt')
+      const [globalTab, setGlobalTab] = React.useState<'prompt' | 'terms' | 'samples' | 'debug'>('prompt')
       const nextTermId = React.useRef(0)
       const initialGlobalPrompt = snap.value?.globalPrompt ?? ''
       const initialGlossaryRows = parseGlossary(snap.value?.glossary ?? '').map(([from, to]) => ({
@@ -630,6 +738,20 @@ const h = React.createElement
       React.useEffect(() => () => {
         learnAbortRef.current?.abort()
       }, [])
+
+      React.useEffect(() => {
+        let disposed = false
+        if (typeof api.status !== 'function') {
+          setRoutesState('unavailable')
+          return undefined
+        }
+        void api.status().then((status) => {
+          if (!disposed) setRoutesState(status === undefined ? 'unavailable' : 'ok')
+        }).catch(() => {
+          if (!disposed) setRoutesState('unavailable')
+        })
+        return () => { disposed = true }
+      }, [api])
 
       React.useEffect(() => {
         const serverPrompt = snap.value?.globalPrompt ?? ''
@@ -992,6 +1114,49 @@ const h = React.createElement
         setNotice({ ok, text: t(ok ? 'samplesCleared' : 'samplesStorageFailed') })
       }
 
+      const clearSessionData = (): void => {
+        if (!sessionClearConfirm) {
+          setSessionClearConfirm(true)
+          return
+        }
+        const okProfiles = clearAllSessionPromptProfiles()
+        clearSessionGlossaryCache()
+        setSessionClearConfirm(false)
+        setNotice({ ok: okProfiles, text: t(okProfiles ? 'sessionDataCleared' : 'samplesStorageFailed') })
+      }
+
+      const exportDebug = (): void => {
+        if (debugCount === 0) return
+        try {
+          if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+            throw new Error('downloads unavailable')
+          }
+          const blob = new Blob([exportDebugLog()], { type: 'application/json' })
+          const url = URL.createObjectURL(blob)
+          const link = document.createElement('a')
+          const stamp = new Date().toISOString().slice(0, 16).replace(/[-:]/g, '').replace('T', '-')
+          link.href = url
+          link.download = `sayprompt-debug-log-${stamp}.json`
+          document.body.appendChild(link)
+          link.click()
+          link.remove()
+          setTimeout(() => { try { URL.revokeObjectURL(url) } catch { /* already revoked */ } }, 0)
+          setNotice({ ok: true, text: t('debugLogExported') })
+        } catch {
+          setNotice({ ok: false, text: t('debugLogExportFailed') })
+        }
+      }
+
+      const clearDebug = (): void => {
+        if (!debugConfirmClear) {
+          setDebugConfirmClear(true)
+          return
+        }
+        const ok = clearDebugLog()
+        setDebugConfirmClear(false)
+        setNotice({ ok, text: t(ok ? 'debugLogCleared' : 'samplesStorageFailed') })
+      }
+
       const field = (
         label: React.ReactNode,
         input: React.ReactNode,
@@ -1024,7 +1189,7 @@ const h = React.createElement
         }, label)
 
       const globalTabButton = (
-        id: 'prompt' | 'terms' | 'samples',
+        id: 'prompt' | 'terms' | 'samples' | 'debug',
         label: string,
         count?: number,
       ): React.ReactElement =>
@@ -1444,7 +1609,128 @@ const h = React.createElement
                 onClick: clearSamples,
               }, t('samplesClear')),
           ),
+        ),
+        h('div', { className: 'vpo-localdata-row' },
+          h('div', null,
+            h('span', { className: 'vpo-label' }, t('sessionDataTitle')),
+            h('p', { className: 'vpo-hint' }, t('sessionDataHint')),
+          ),
+          sessionClearConfirm
+            ? h('div', { className: 'vpo-localdata-actions' },
+              h('button', {
+                type: 'button',
+                className: 'vpo-publish-btn vpo-publish-btn-primary',
+                disabled,
+                onClick: clearSessionData,
+              }, t('sessionDataClearConfirm')),
+              h('button', {
+                type: 'button',
+                className: 'vpo-publish-btn vpo-publish-btn-ghost',
+                disabled,
+                onClick: () => setSessionClearConfirm(false),
+              }, t('samplesClearCancel')),
+            )
+            : h('button', {
+              type: 'button',
+              className: 'vpo-publish-btn',
+              disabled,
+              onClick: clearSessionData,
+            }, t('sessionDataClear')),
         )
+      )
+
+      const debugEntries = section === 'global' && globalTab === 'debug' ? loadDebugLog() : []
+      const latestDebug = debugEntries.length === 0 ? undefined : debugEntries[debugEntries.length - 1].at
+      const debugOn = value.debugLog === true
+      const debugPane = h('section', {
+        className: 'vpo-global-pane',
+        id: 'vpo-global-pane-debug',
+        role: 'tabpanel',
+        'aria-labelledby': 'vpo-global-tab-debug',
+      },
+        h('div', { className: 'vpo-samples-toggle-row' },
+          h('div', null,
+            h('label', { htmlFor: 'vpo-debug-log', className: 'vpo-label' }, t('debugLog')),
+            h('p', { className: 'vpo-hint' }, t('debugLogHint')),
+          ),
+          h('label', { className: 'vpo-switch' },
+            h('input', {
+              id: 'vpo-debug-log',
+              type: 'checkbox',
+              checked: debugOn,
+              disabled,
+              onChange: event => { void commit('debugLog', event.target.checked) },
+            }),
+            h('span', { className: 'vpo-switch-slider' }),
+          ),
+        ),
+        h('div', { className: 'vpo-debug-stats' + (debugOn ? '' : ' is-dim') },
+          h('div', { className: 'vpo-stat' },
+            h('strong', null, String(debugCount)),
+            h('span', null, t('debugLogCountLabel')),
+          ),
+          h('div', { className: 'vpo-stat' },
+            h('strong', null, debugCount === 0 ? '—' : formatSampleTime(latestDebug)),
+            h('span', null, t('debugLogLatestLabel')),
+          ),
+        ),
+        debugOn ? null : h('p', { className: 'vpo-hint' }, t('debugLogOffNote')),
+        h('p', { className: 'vpo-privacy-line' }, t('debugLogPrivacy')),
+        debugEntries.length === 0
+          ? h('p', { className: 'vpo-hint' }, t('debugLogEmpty'))
+          : h('div', { className: 'vpo-debug-list' },
+            [...debugEntries].reverse().map(entry => h('details', { key: entry.traceId, className: 'vpo-debug-entry' },
+              h('summary', null,
+                `${formatSampleTime(entry.at)} · ${entry.stages.length} ${t('debugLogStagesLabel')}`
+                + (entry.sessionId === undefined ? '' : ` · ${entry.sessionId.slice(0, 8)}`)),
+              h('div', { className: 'vpo-debug-stages' },
+                entry.stages.map((stage, index) => h('div', {
+                  key: `${stage.name}-${index}`,
+                  className: 'vpo-debug-stage',
+                },
+                  h('span', { className: 'vpo-debug-stage-name' }, debugStageLabel(t, stage.name)),
+                  h('span', { className: stage.ok ? 'vpo-debug-ok' : 'vpo-debug-bad' }, t(stage.ok ? 'debugLogOk' : 'debugLogFailed')),
+                  h('span', null, stage.ms === undefined ? '—' : `${stage.ms} ms`),
+                  stage.code === undefined ? null : h('code', null, stage.code),
+                  stage.detail === undefined ? null : h('span', { className: 'vpo-debug-detail' }, stage.detail),
+                )),
+              ),
+            )),
+          ),
+        h('div', { className: 'vpo-global-footer' },
+          h('div', { className: 'vpo-global-footer-left' },
+            h('span', { className: 'vpo-global-state' }, t('globalSamplesLocalNote')),
+          ),
+          h('div', { className: 'vpo-global-footer-right' },
+            h('button', {
+              type: 'button',
+              className: 'vpo-publish-btn',
+              disabled: disabled || debugCount === 0,
+              onClick: exportDebug,
+            }, t('debugLogExport')),
+            debugConfirmClear
+              ? h(React.Fragment, null,
+                h('button', {
+                  type: 'button',
+                  className: 'vpo-publish-btn vpo-publish-btn-primary',
+                  disabled,
+                  onClick: clearDebug,
+                }, t('debugLogClearConfirm')),
+                h('button', {
+                  type: 'button',
+                  className: 'vpo-publish-btn vpo-publish-btn-ghost',
+                  disabled,
+                  onClick: () => setDebugConfirmClear(false),
+                }, t('debugLogClearCancel')),
+              )
+              : h('button', {
+                type: 'button',
+                className: 'vpo-publish-btn',
+                disabled: disabled || debugCount === 0,
+                onClick: clearDebug,
+              }, t('debugLogClear')),
+          ),
+        ),
       )
 
       const globalPanel = h('div', {
@@ -1463,15 +1749,35 @@ const h = React.createElement
           globalTabButton('prompt', t('globalTabPrompt')),
           globalTabButton('terms', t('globalTabTerms'), completeTermCount),
           globalTabButton('samples', t('globalTabSamples'), sampleCount),
+          globalTabButton('debug', t('globalTabDebug'), debugCount),
         ),
-        globalTab === 'prompt' ? promptPane : globalTab === 'terms' ? termsPane : samplesPane,
+        globalTab === 'prompt' ? promptPane
+          : globalTab === 'terms' ? termsPane
+            : globalTab === 'samples' ? samplesPane : debugPane,
       )
+
+      const bridgeDown = runtime.bridge === 'unavailable'
+        || (runtime.bridge === 'pending' && Date.now() - runtime.bridgeSince > 3000)
+      const routesDown = runtime.routes === 'unavailable'
+      const degradedKey = bridgeDown && routesDown
+        ? 'runtimeDegradedBoth'
+        : bridgeDown ? 'runtimeDegradedBridge' : routesDown ? 'runtimeDegradedRoutes' : null
 
       return h('div', { className: 'vpo-settings' },
         style,
         h('h2', null, t('title')),
         h('p', { className: 'vpo-lead' }, t('lead')),
         h('p', { className: 'vpo-usage-notice', role: 'note' }, t('usageNotice')),
+        degradedKey === null
+          ? null
+          : h('div', {
+            className: 'vpo-runtime-warning',
+            role: 'status',
+            'data-runtime-status': bridgeDown ? 'bridge-unavailable' : 'routes-unavailable',
+          },
+            h('strong', null, t('runtimeDegradedTitle')),
+            h('p', null, t(degradedKey)),
+          ),
         notice ? h('div', { className: 'vpo-notice ' + (notice.ok ? 'vpo-ok' : 'vpo-err'), role: 'status' }, notice.text) : null,
         !snap.writable ? h('p', { className: 'vpo-lead vpo-err' }, t('readOnly')) : null,
         h('div', { className: 'vpo-settings-tabs', role: 'tablist', 'aria-label': t('settingsTabsLabel') },
@@ -1486,6 +1792,7 @@ const h = React.createElement
 
     export function apply(ctx: VoiceClientContext): void {
         normalizeLocalStorage()
+        setBridgeState('pending')
         ctx.effect(() => ctx.locale.register(NS, { zh: ZH, en: EN }), 'voice-prompt-optimizer: settings dictionary')
         const t = ctx.locale.bind(NS)
         const names = ['voice-prompt-optimizer', 'include:voice-prompt-optimizer']
@@ -1509,7 +1816,10 @@ const h = React.createElement
             }
             const speech = (get('remote:speech') ?? scope.remote?.speech) as SpeechRemoteLike | undefined
             const { sessions, conversation, slots } = scope
-            if (!speech || typeof speech.transcribe !== 'function' || !sessions || !conversation || !slots) return
+            if (!speech || typeof speech.transcribe !== 'function' || !sessions || !conversation || !slots) {
+              setBridgeState('unavailable', 'voice-input-services')
+              return
+            }
             const currentSessionId = (): string | undefined => {
               try {
                 const binding = scope.uiSession?.adapter?.current?.getSnapshot?.()
@@ -1520,15 +1830,30 @@ const h = React.createElement
               }
             }
             const contextsApi = createVoiceContextsApi()
+            let debugLogEnabled = false
             const shouldTrack = async (request: unknown): Promise<boolean> => {
               const status = await contextsApi.status()
-              if (status === undefined) return true
+              if (status === undefined) {
+                setRoutesState('unavailable')
+                debugLogEnabled = false
+                return true
+              }
+              setRoutesState('ok')
+              debugLogEnabled = status.debugLog === true
               if (!status.enabled) return false
               if (request !== null && typeof request === 'object') {
                 const providerId = (request as { providerId?: unknown }).providerId
                 if (typeof providerId === 'string' && providerId !== status.providerId) return false
               }
               return true
+            }
+            const debugRecorder: DebugRecorder = {
+              record(payload, sessionId) {
+                try { return recordDebugPayload(payload, sessionId) } catch { return undefined }
+              },
+              append(traceId, stage) {
+                try { appendDebugStage(traceId, stage) } catch { /* debug recording is best-effort */ }
+              },
             }
             const sampleRecorder: SampleRecorder = {
               record(input) {
@@ -1586,13 +1911,17 @@ const h = React.createElement
                 currentSessionId,
                 shouldTrack,
                 sampleRecorder,
+                debugRecorder,
+                debugEnabled: () => debugLogEnabled,
                 subscribeUserMessages,
                 beforeTranscribe,
               })
             } catch (error) {
+              setBridgeState('unavailable', 'bridge-init-failed')
               console.warn('[voice-prompt-optimizer] publish bridge unavailable:', error)
               return
             }
+            setBridgeState('ready')
             scope.effect(() => () => bridge.dispose(), 'voice-prompt-optimizer: publish bridge')
             slots.inject('shell.overlay', () => slots.register({
               name: 'shell.overlay',
@@ -1602,5 +1931,7 @@ const h = React.createElement
               inject: () => ({ publish: bridge.controller, contextsApi }),
             }, VoicePublishDialog))
           })
+        } else {
+          setBridgeState('unavailable', 'inject-unavailable')
         }
     }

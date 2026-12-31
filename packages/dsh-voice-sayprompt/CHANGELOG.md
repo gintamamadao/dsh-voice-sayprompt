@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.0 — 2026-12-31
+
+- Add an opt-in local debug log (`debugLog`, default off). When enabled, each transcription handled by SayPrompt records whether each pipeline stage succeeded, timing, character counts, recognizer and model ids, outcome codes and panel actions (recognition, optimization, fidelity repair, length compression, panel ready, confirm/dismiss, re-optimize). Records never contain transcript text, optimized text, audio, conversation content or settings, are stored only in this browser under `voice-prompt-optimizer:debug-log:v1`, and are capped at 100 records / 100,000 characters. Settings → Global materials → Debug log shows the records, the switch, export JSON and a two-step clear.
+- Rewrite README "Privacy and data" around an explicit **data sent to the model** list: automatic transcription optimization (including fidelity/length repair inputs), re-optimizing the full current text, current-session analysis, the 5 most recent chats and local voice samples. Clarify that re-optimizing sends the whole current draft when it is plain text.
+- Add two-step clear controls for locally stored session notes and the conversation glossary cache (Global materials → Voice samples → Local session notes and analysis cache). Voice samples, the global prompt, the glossary and the debug log are untouched.
+- Add a visible degradation notice at the top of the settings page when the completion panel bridge cannot attach to the current DSH Voice input interface or when the authenticated Host routes do not answer. It names what still works (official transcription, optimization, manual sending) and what may fail (re-optimize, session notes, glossary analysis).
+- Extend the local data budget with a 100,000-character debug-log quota; the five per-key quotas still sum to a fixed total (now 1,600,000 characters) and excess is trimmed oldest-first on write and load.
+- Add tests for debug trace validation, local debug-log caps/append/export/clear, Host debug metadata (on by default off, no text), bridge stripping and stage recording, settings debug tab/clear controls, degradation notice, session-cache clearing, and the status route's optional `debugLog` flag. Update README, locale descriptions, upgrade checklist and package version.
+
 ## 0.7.0 — 2026-12-31
 
 - Add a low-touch **Original** action to the completion panel when the optimized text differs from the pre-optimization text. It expands inline to show the pre-optimization text (after glossary replacement and optional local filler cleanup) and can restore it with one click; re-optimization does not move this baseline. The text is carried by transient `saypromptCompletion` metadata, which the browser bridge strips before the official Voice input sees the result.

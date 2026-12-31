@@ -8,6 +8,7 @@ import { createPortal } from 'react-dom'
 import { CSS } from './client-styles.js'
 import { defaultVoiceContextsApi } from './context-api.js'
 import type { VoiceContextsApi } from './context-api.js'
+import { appendDebugStage } from './debug-log.js'
 import { learnErrorKey, publishErrorKey, reoptErrorKey } from './error-keys.js'
 import type { PublishController } from './publish-contract.js'
 import { getSessionPromptProfile, profileContext, saveSessionPromptProfile } from './session-profiles.js'
@@ -279,6 +280,18 @@ export function VoicePublishDialog(props: VoicePublishDialogProps): React.ReactE
     reoptAbortRef.current?.abort()
     const controller = new AbortController()
     reoptAbortRef.current = controller
+    const traceId = state.traceId
+    const startedAt = Date.now()
+    const recordStage = (ok: boolean, code?: string, chars?: number): void => {
+      if (traceId === undefined) return
+      try {
+        appendDebugStage(traceId, {
+          name: 'reoptimize', ok, ms: Math.max(0, Date.now() - startedAt),
+          ...(code === undefined ? {} : { code }),
+          ...(chars === undefined ? {} : { detail: `chars=${chars}` }),
+        })
+      } catch { /* debug recording is best-effort */ }
+    }
     setReoptimizing(true)
     setReoptNotice(null)
     const sessionContext = profileContext(sessionProfile)
@@ -289,14 +302,17 @@ export function VoicePublishDialog(props: VoicePublishDialogProps): React.ReactE
       .then((result) => {
         if (controller.signal.aborted || reoptAbortRef.current !== controller) return
         if (result.ok) {
+          recordStage(true, undefined, result.text.length)
           setEditedText(result.text)
           setReoptNotice({ ok: true, key: 'publishReoptimizeDone' })
         } else {
+          recordStage(false, result.code)
           setReoptNotice({ ok: false, key: reoptErrorKey(result.code) })
         }
       })
       .catch(() => {
         if (controller.signal.aborted || reoptAbortRef.current !== controller) return
+        recordStage(false, 'network')
         setReoptNotice({ ok: false, key: 'reoptErrorNetwork' })
       })
       .finally(() => {

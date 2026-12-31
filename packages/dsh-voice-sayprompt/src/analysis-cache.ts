@@ -314,3 +314,14 @@ export function clearSampleGlossaryMemory(): void {
     // Clearing the cache is best-effort.
   }
 }
+
+/** Remove the recent-conversation glossary cache stored in this browser. */
+export function clearSessionGlossaryCache(): void {
+  const store = storage()
+  if (store === undefined) return
+  try {
+    store.removeItem(SESSION_GLOSSARY_CACHE_KEY)
+  } catch {
+    // Clearing the cache is best-effort.
+  }
+}

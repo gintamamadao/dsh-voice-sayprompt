@@ -11,6 +11,7 @@ import {
 } from '../src/analysis-cache.js'
 import {
   LOCAL_STORAGE_TOTAL_CHARS,
+  MAX_DEBUG_LOG_STORAGE_CHARS,
   MAX_SAMPLE_GLOSSARY_CACHE_CHARS,
   MAX_SAMPLE_STORAGE_CHARS,
   MAX_SESSION_GLOSSARY_CACHE_CHARS,
@@ -63,12 +64,13 @@ function minutes(index: number): string {
 
 describe('local storage quotas', () => {
   it('keeps the per-key quotas summing to the total budget', () => {
-    expect(LOCAL_STORAGE_TOTAL_CHARS).toBe(1_500_000)
+    expect(LOCAL_STORAGE_TOTAL_CHARS).toBe(1_600_000)
     expect(
       MAX_SAMPLE_STORAGE_CHARS
       + MAX_SESSION_PROFILE_STORAGE_CHARS
       + MAX_SESSION_GLOSSARY_CACHE_CHARS
-      + MAX_SAMPLE_GLOSSARY_CACHE_CHARS,
+      + MAX_SAMPLE_GLOSSARY_CACHE_CHARS
+      + MAX_DEBUG_LOG_STORAGE_CHARS,
     ).toBe(LOCAL_STORAGE_TOTAL_CHARS)
   })
 

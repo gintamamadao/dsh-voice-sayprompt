@@ -14,6 +14,8 @@ import { optimizeTranscriptResult } from './optimizer.js'
 import type { ModelStreamChunk, PreparedModelCall, VoiceModelRoute } from './optimizer.js'
 import { COMPLETION_FIELD } from './completion.js'
 import type { CompletionPayload } from './completion.js'
+import { DEBUG_FIELD, newTraceId } from './debug-trace.js'
+import type { DebugPayload, DebugStage } from './debug-trace.js'
 import { SAMPLE_FIELD } from './samples.js'
 import type { SamplePayload } from './samples.js'
 import type { SessionContextRegistry } from './contexts.js'
@@ -179,7 +181,9 @@ export function apply(ctx: VoiceHostContext, rawConfig?: unknown): void {
         providerId: chosen.provider.id,
         language: input.language,
       })
+      const recognitionStartedAt = Date.now()
       const transcript = await ctx.speechToText.transcribe(spec, signal)
+      const recognitionMs = Math.max(0, Date.now() - recognitionStartedAt)
       if (transcript.text.trim() === '') return transcript
 
       const outcome = await optimizeTranscriptResult(
@@ -206,7 +210,24 @@ export function apply(ctx: VoiceHostContext, rawConfig?: unknown): void {
         }
         next[SAMPLE_FIELD] = sample
       }
-      return outcome.text === transcript.text && !shouldRecord && !hasCompletion ? transcript : next
+      if (config.debugLog) {
+        const stages: DebugStage[] = [
+          {
+            name: 'recognize',
+            ok: true,
+            ms: recognitionMs,
+            detail: `provider=${chosen.provider.id}, chars=${transcript.text.length}`,
+          },
+          ...(outcome.debug ?? []),
+        ]
+        const debug: DebugPayload = {
+          traceId: newTraceId(),
+          at: new Date().toISOString(),
+          stages,
+        }
+        next[DEBUG_FIELD] = debug
+      }
+      return outcome.text === transcript.text && !shouldRecord && !hasCompletion && !config.debugLog ? transcript : next
     },
   }
 

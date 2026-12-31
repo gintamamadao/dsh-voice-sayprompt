@@ -64,6 +64,9 @@ test('config normalization fills defaults and bounds numbers', () => {
   assert.equal(config.globalPrompt, '')
   assert.equal(config.fidelityCheck, true)
   assert.equal(config.cleanFillers, false)
+  assert.equal(config.debugLog, false)
+  assert.equal(normalizeConfig({ debugLog: true }).debugLog, true)
+  assert.equal(normalizeConfig({ debugLog: 'yes' }).debugLog, false)
   assert.equal(normalizeConfig({ cleanFillers: true }).cleanFillers, true)
   assert.equal(normalizeConfig({ cleanFillers: 'yes' }).cleanFillers, false)
   assert.equal(normalizeConfig({ globalPrompt: ' 面向代码评审 ' }).globalPrompt, ' 面向代码评审 ')
@@ -370,6 +373,35 @@ test('fidelity repair falls back with the missing count when the repair still lo
   assert.equal(call, 2)
   assert.equal(calls.filter(entry => entry.type === 'stream').length, 2)
   assert.match(warnings.join('\n'), /protected token/)
+})
+
+test('debug stages carry only metadata and only exist when debugLog is on', async () => {
+  let call = 0
+  const { ctx } = context({ stream: () => {
+    call += 1
+    const text = call === 1
+      ? '把配置文件里的配置项改成 2.5。'
+      : '请把 src/host/config.ts 里的配置项改成 2.5。'
+    return (async function* () {
+      yield { type: 'text-delta', index: 0, text }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    })()
+  } })
+  const raw = '把 src/host/config.ts 里的配置项改成 2.5。'
+  const on = await optimizeTranscriptResult(
+    ctx, { ...DEFAULT_CONFIG, debugLog: true }, raw, new AbortController().signal)
+  assert.ok(Array.isArray(on.debug))
+  assert.deepEqual(on.debug.map(stage => stage.name), ['optimize', 'fidelity-repair'])
+  assert.equal(on.debug[0].ok, true)
+  assert.equal(on.debug[0].code, undefined)
+  assert.equal(on.debug[1].ok, true)
+  assert.match(on.debug[0].detail ?? '', /style=prompt/)
+  assert.match(on.debug[0].detail ?? '', /chars=/)
+  const serialized = JSON.stringify(on.debug)
+  assert.doesNotMatch(serialized, /src\/host|配置项|2\.5/)
+
+  const off = await optimizeTranscriptResult(ctx, { ...DEFAULT_CONFIG }, raw, new AbortController().signal)
+  assert.equal('debug' in off, false)
 })
 
 test('relative length gate asks once to shorten and accepts the shorter rewrite', async () => {

@@ -167,6 +167,17 @@ test('context API calls status and the re-optimize route without selected messag
   assert.deepEqual(await offline.reoptimize({ text: '原文' }), { ok: false, code: 'network' })
 })
 
+test('context API keeps the optional debugLog flag from the status route', async () => {
+  const api = createVoiceContextsApi({
+    fetcher: async () => new Response(JSON.stringify({
+      enabled: true, providerId: 'voice-prompt-optimizer', debugLog: true,
+    }), { status: 200 }),
+  })
+  assert.deepEqual(await api.status(), {
+    enabled: true, providerId: 'voice-prompt-optimizer', debugLog: true,
+  })
+})
+
 test('context API maps HTTP failures and unknown responses safely', async () => {
   const invalid = createVoiceContextsApi({
     fetcher: async () => new Response(JSON.stringify({ ok: false, code: 'invalid' }), { status: 400 }),

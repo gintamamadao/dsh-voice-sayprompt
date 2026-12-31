@@ -13,6 +13,7 @@ import { cleanFillerWords } from './fillers.js'
 import { rewriteCharLimit } from './rewrite-policy.js'
 import type { VoiceConfig } from './config.js'
 import type { SessionPromptContext } from './contexts.js'
+import type { DebugStage } from './debug-trace.js'
 
 const LOG_PREFIX = '[voice-prompt-optimizer]'
 
@@ -69,6 +70,8 @@ export interface OptimizeResult {
   repaired?: number
   /** Number of protected tokens still missing when optimization fell back. */
   missing?: number
+  /** Present only when config.debugLog is on: safe pipeline metadata for the local debug log. */
+  debug?: DebugStage[]
 }
 
 /**
@@ -168,18 +171,58 @@ export async function optimizeTranscriptResult(
   options: OptimizeOptions = {},
 ): Promise<OptimizeResult> {
   const raw = String(rawText)
-  if (!config.enabled) return { text: raw, optimized: false, code: 'disabled' }
+  const debugEnabled = config.debugLog === true
+  const debugStages: DebugStage[] = []
+  const debugResult = (): { debug?: DebugStage[] } => (debugEnabled ? { debug: debugStages } : {})
+  const finishStage = (
+    name: string,
+    startedAt: number,
+    ok: boolean,
+    code: string | undefined,
+    detail?: string,
+  ): void => {
+    if (!debugEnabled) return
+    debugStages.push({
+      name,
+      ok,
+      ms: Math.max(0, Date.now() - startedAt),
+      ...(code === undefined ? {} : { code }),
+      ...(detail === undefined ? {} : { detail }),
+    })
+  }
+  let activeStage: { name: string; startedAt: number } | undefined
+
+  if (!config.enabled) {
+    if (debugEnabled) {
+      debugStages.push({ name: 'optimize', ok: false, code: 'disabled', ms: 0, detail: 'optimization disabled' })
+    }
+    return { text: raw, optimized: false, code: 'disabled', ...debugResult() }
+  }
   // Glossary replacements and optional local filler cleanup are deterministic.
   let source = applyGlossary(raw, config.glossary)
   if (config.cleanFillers) source = cleanFillerWords(source)
   const trimmed = source.trim()
   const minChars = options.bypassMinChars === true ? 0 : config.minChars
-  if (trimmed === '' || trimmed.length < minChars) return { text: source, optimized: false, code: 'short' }
+  if (trimmed === '' || trimmed.length < minChars) {
+    if (debugEnabled) {
+      debugStages.push({
+        name: 'optimize',
+        ok: false,
+        code: 'short',
+        ms: 0,
+        detail: `chars=${trimmed.length}, minChars=${minChars}`,
+      })
+    }
+    return { text: source, optimized: false, code: 'short', ...debugResult() }
+  }
 
   const route = resolveModelRoute(ctx, config)
   if (route === undefined) {
     console.warn(`${LOG_PREFIX} prompt optimization skipped: no model route is configured`)
-    return { text: source, optimized: false, code: 'no-route' }
+    if (debugEnabled) {
+      debugStages.push({ name: 'optimize', ok: false, code: 'no-route', ms: 0, detail: `style=${config.style}` })
+    }
+    return { text: source, optimized: false, code: 'no-route', ...debugResult() }
   }
 
   if (signal.aborted) throw signal.reason ?? new Error('Speech transcription aborted')
@@ -188,6 +231,7 @@ export async function optimizeTranscriptResult(
   const timer = setTimeout(() => timeout.abort(new Error('Prompt optimization timed out')), config.timeoutMs)
   const callSignal = AbortSignal.any([signal, timeout.signal])
   const sessionContext = options.sessionPrompt
+  const routeLabel = `${route.provider}/${route.model}`
   const system = buildSystemPrompt(
     config.style,
     config.extraInstructions,
@@ -196,7 +240,8 @@ export async function optimizeTranscriptResult(
     sessionContext?.prompt ?? '',
   )
 
-  const runModel = async (userContent: string): Promise<string> => {
+  const runModel = async (userContent: string): Promise<{ text: string; ms: number }> => {
+    const startedAt = Date.now()
     const prepared = await ctx.llm.prepareCall(route, callSignal)
     const stream = prepared.stream({
       ...prepared.config,
@@ -205,21 +250,31 @@ export async function optimizeTranscriptResult(
       signal: callSignal,
     })
     const candidate = await collectModelText(stream)
-    return applyGlossary(cleanModelOutput(candidate), config.glossary)
+    return {
+      text: applyGlossary(cleanModelOutput(candidate), config.glossary),
+      ms: Math.max(0, Date.now() - startedAt),
+    }
   }
   const fallback = (code: OptimizeFailureCode, missing?: number): OptimizeResult => ({
     text: source,
     optimized: false,
     code,
     ...(missing === undefined ? {} : { missing }),
+    ...debugResult(),
   })
 
   try {
-    let candidate = await runModel(buildUserContent(trimmed, sessionContext))
+    const initialStartedAt = Date.now()
+    activeStage = { name: 'optimize', startedAt: initialStartedAt }
+    let candidate = (await runModel(buildUserContent(trimmed, sessionContext))).text
     if (candidate === '') {
+      finishStage('optimize', initialStartedAt, false, 'empty-output', `style=${config.style}, route=${routeLabel}, chars=${trimmed.length}->0`)
+      activeStage = undefined
       console.warn(`${LOG_PREFIX} prompt optimization skipped: the model returned no usable text`)
       return fallback('empty-output')
     }
+    finishStage('optimize', initialStartedAt, true, undefined, `style=${config.style}, route=${routeLabel}, chars=${trimmed.length}->${candidate.length}`)
+    activeStage = undefined
 
     const missingFrom = (value: string): string[] => config.fidelityCheck === false
       ? []
@@ -228,17 +283,23 @@ export async function optimizeTranscriptResult(
     let repaired: number | undefined
     const initiallyMissing = missingFrom(candidate)
     if (initiallyMissing.length > 0) {
-      candidate = await runModel(buildRevisionContent(
+      const repairStartedAt = Date.now()
+      activeStage = { name: 'fidelity-repair', startedAt: repairStartedAt }
+      candidate = (await runModel(buildRevisionContent(
         source,
         candidate,
         buildFidelityRepairInstruction(initiallyMissing),
         sessionContext,
-      ))
+      ))).text
       if (candidate === '') {
+        finishStage('fidelity-repair', repairStartedAt, false, 'empty-output', `missing=${initiallyMissing.length}, stillMissing=${initiallyMissing.length}`)
+        activeStage = undefined
         console.warn(`${LOG_PREFIX} prompt optimization skipped: the repair answer had no usable text`)
         return fallback('empty-output')
       }
       const stillMissing = missingFrom(candidate)
+      finishStage('fidelity-repair', repairStartedAt, stillMissing.length === 0, stillMissing.length === 0 ? undefined : 'fidelity', `missing=${initiallyMissing.length}, stillMissing=${stillMissing.length}`)
+      activeStage = undefined
       if (stillMissing.length > 0) {
         console.warn(`${LOG_PREFIX} prompt optimization skipped: ${stillMissing.length} protected token(s) missing after repair`)
         return fallback('fidelity', stillMissing.length)
@@ -248,17 +309,30 @@ export async function optimizeTranscriptResult(
 
     const maxChars = rewriteCharLimit(source.length, config.maxOutputChars)
     if (candidate.length > maxChars) {
-      candidate = await runModel(buildRevisionContent(
+      const lengthStartedAt = Date.now()
+      activeStage = { name: 'length-repair', startedAt: lengthStartedAt }
+      candidate = (await runModel(buildRevisionContent(
         source,
         candidate,
         buildLengthRepairInstruction(maxChars),
         sessionContext,
-      ))
+      ))).text
       if (candidate === '') {
+        finishStage('length-repair', lengthStartedAt, false, 'empty-output', `maxChars=${maxChars}`)
+        activeStage = undefined
         console.warn(`${LOG_PREFIX} prompt optimization skipped: the length repair answer had no usable text`)
         return fallback('empty-output')
       }
       const missingAfterLength = missingFrom(candidate)
+      const withinLimit = candidate.length <= maxChars
+      finishStage(
+        'length-repair',
+        lengthStartedAt,
+        withinLimit && missingAfterLength.length === 0,
+        missingAfterLength.length > 0 ? 'fidelity' : (withinLimit ? undefined : 'too-long'),
+        `maxChars=${maxChars}, chars=${candidate.length}, missing=${missingAfterLength.length}`,
+      )
+      activeStage = undefined
       if (missingAfterLength.length > 0) {
         console.warn(`${LOG_PREFIX} prompt optimization skipped: ${missingAfterLength.length} protected token(s) missing after length repair`)
         return fallback('fidelity', missingAfterLength.length)
@@ -274,9 +348,14 @@ export async function optimizeTranscriptResult(
       optimized: true,
       ...(candidate !== source ? { before: source } : {}),
       ...(repaired === undefined ? {} : { repaired }),
+      ...debugResult(),
     }
   } catch (error) {
     if (signal.aborted) throw signal.reason ?? error
+    if (debugEnabled && activeStage !== undefined) {
+      finishStage(activeStage.name, activeStage.startedAt, false, timeout.signal.aborted ? 'timeout' : 'model-error', 'model call failed')
+      activeStage = undefined
+    }
     const reason = timeout.signal.aborted ? 'timeout' : (error instanceof Error ? error.message : String(error))
     console.warn(`${LOG_PREFIX} prompt optimization skipped: ${reason}`)
     return fallback(timeout.signal.aborted ? 'timeout' : 'model-error')

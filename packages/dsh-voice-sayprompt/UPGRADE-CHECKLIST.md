@@ -3,7 +3,7 @@
 每次升级 **DSH**（或本插件、或官方 Voice input 相关包）后，按这份清单快速回归。
 目标：5 分钟内确认官方语音输入、Prompt 优化、录音完成弹窗与确认发布都仍然可靠。
 
-- 适用基线：DSH `0.4.0-rc.1`，插件 `0.7.0`
+- 适用基线：DSH `0.4.0-rc.2`，插件 `0.8.0`
 - 环境要求：Node.js 22+、pnpm 11
 - 升级前先记录：旧 DSH 版本 → 新 DSH 版本；插件版本/提交；是否升级了 `@deepseek-ai/dsh-*` 实验性语音包
 - 升级前建议先读 DSH 的升级说明，并保留上一个可用的插件版本，方便回退
@@ -35,7 +35,7 @@ pnpm test:sayprompt
 
 - [ ] `include:voice-prompt-optimizer`（`dsh-voice-sayprompt`）为 `enabled: true`、`fiberPhase: "active"`
 - [ ] 插件管理器重载结果无 warning（`set_plugin` 启用或重新安装后）
-- [ ] 「插件」页显示 **SayPrompt**，版本为 `0.7.0`（或本次升级后的版本）
+- [ ] 「插件」页显示 **SayPrompt**，版本为 `0.8.0`（或本次升级后的版本）
 - [ ] 设置侧栏仍有 **SayPrompt 设置** 页面，包含「基础设置 / 全局资料」分类；能读取并保存 `enabled` / `style` / `fidelityCheck` / `cleanFillers` / `provider` / `model`，并在「全局资料」保存 `globalPrompt` / `glossary` / `recordSamples`
 - [ ] 实时 Client Slots 检查 `shell.overlay` 时，仍能看到 **`voice-prompt-optimizer-publish`**、`active: true`（若看不到，先刷新页面或重启 DSH 再查）
 
@@ -62,6 +62,14 @@ pnpm test:sayprompt
 - [ ] 结构化草稿降级：官方输入 API 不提供 `insertText`/选区信息，或转写期间草稿被改动导致范围无法验证时，文本域变只读并提示回到官方输入框编辑；仍可点「确认发送」发送官方草稿
 - [ ] 结构化范围过期：浮层打开后官方草稿又被编辑，点确认时显示「官方输入框内容已变化，请在输入框中手动发送或重试。」，不覆盖草稿、不发送错误文本
 - [ ] 本地口头禅清理：基础设置里只有一行默认未勾选的「本地清理口头禅」；开启后句首/标点后的「嗯、呃」等被本地去掉，模型回退时仍生效；「那个」等可能影响语义的词不被删除；关闭 Prompt 优化时不生效
+
+## 3.2 调试记录与降级提示（0.8.0 新增）
+
+- [ ] 「全局资料 → 调试记录」默认关闭；开启后完成一次 SayPrompt 转写，记录列表出现新条目，包含「识别」「优化」「浮层就绪」阶段以及成功/耗时/字符数；点击「确认发送」「暂不发送」或「重新优化当前文本」后对应阶段追加到同一条记录
+- [ ] 调试记录只含阶段名、成功标志、耗时、字符数、识别器与模型 id、结果码和浮层操作，不含转写原文、优化后文本、音频、会话内容或设置值；关闭开关后不再新增记录，已有记录保留
+- [ ] 「导出 JSON」可下载 `sayprompt-debug-log-*.json`；「清空记录」需两步确认，确认后 `voice-prompt-optimizer:debug-log:v1` 被移除、计数归零
+- [ ] 「全局资料 → 语音样本」下方「清空会话资料与缓存」需两步确认；确认后 `voice-prompt-optimizer:session-prompts:v1` 与 `voice-prompt-optimizer:session-glossary-cache:v1` 被移除，语音样本、全局 Prompt、术语表和调试记录不受影响
+- [ ] 完成浮层的桥接无法注册（例如模拟 `remote:speech` 缺失）时，设置页顶部显示「部分功能不可用」并说明语音转写、优化与手动发送仍可用；Host 路由不可用时显示对应提示
 
 ## 4. 录音完成弹窗与确认发布回归（约 2 分钟，重点）
 
@@ -137,7 +145,7 @@ pnpm test:sayprompt
 - [ ] 在某个对话追加有效消息后再整理，只重新发送该对话；其余对话直接复用本地缓存结果；没有产生建议的对话也会写入缓存，失败会话不写入
 - [ ] 首次「从语音样本整理建议」后再次点击且样本未变化时不再调用模型；新增或 `finalText` 变化的样本只会发送变化的那几条，旧缓存建议仍会显示
 - [ ] 清空语音样本后 `voice-prompt-optimizer:sample-glossary-cache:v1` 同时移除；缓存只包含内容指纹、摘要和术语建议，不包含对话或样本原文
-- [ ] 模拟旧版超大本地数据（样本超过 80 万字符、会话资料超过 40 万字符或超过 50 个、会话缓存超过 20 万字符、样本缓存超过 10 万字符），重新加载插件后各键被裁剪到上限，最新记录保留，四项合计不超过 150 万字符
+- [ ] 模拟旧版超大本地数据（样本超过 80 万字符、会话资料超过 40 万字符或超过 50 个、会话缓存超过 20 万字符、样本缓存超过 10 万字符、调试记录超过 10 万字符或 100 条），重新加载插件后各键被裁剪到上限，最新记录保留，五项合计不超过 160 万字符
 - [ ] 浏览器存储不可写（配额已满）时，保存会话资料会提示失败，整理缓存和语音样本写入失败不会抛出异常，已有本地数据不被清空
 
 当前会话资料二级弹窗（0.5.0）：
@@ -175,6 +183,8 @@ pnpm test:sayprompt
 - [ ] Host 仍提供 `sessionQuery.readSession(sessionId)`（返回完整 `events`），或至少 `sessions.get(sessionId).snapshotEvents()`；若两者都不可用，「整理当前会话」应只提示没有可用对话内容
 - [ ] Client 在每次 SayPrompt 转写前会先 POST `session-context`，并在「重新优化」请求中携带 `sessionPrompt`；`ReoptimizeRequest` 不再包含 `messages` 字段
 - [ ] Host 的 SayPrompt transcribe 仍会读取并在使用后清除当前同步的会话上下文；`buildSystemPrompt`/`buildUserContent` 仍能把会话 prompt、outline 和 terms 注入模型请求
+- [ ] 开启 `debugLog` 时 Host 转写结果附带的 `saypromptDebug` 元数据仍会被 Client 桥接层在返回官方 Voice input 前剥离，并记录到本机调试日志；关闭时不附带
+- [ ] `/api/voice-prompt-optimizer/status` 在 `debugLog` 开启时仍返回 `debugLog: true`（关闭时省略），Client 只在开启时记录无 Host 元数据的转写失败
 - [ ] Client 的设置页仍能通过 `configForms` 表单保存 `globalPrompt` 与 `glossary`；只读或写入失败时按钮禁用或显示本地化错误，不影响优化和发送
 - [ ] `globalPrompt` 与 `glossary` 仍为 volatile 配置字段；通过设置页表单保存后无需重启即可在下次优化生效
 - [ ] `llm.prepareCall` / `collectModelText` 仍能用于设置页与会话资料弹窗的分析请求；分析提示要求模型返回严格 JSON，解析失败只返回 `bad-output`，不打印样本原文
@@ -218,3 +228,14 @@ pnpm test:sayprompt
 - 不想回退但暂时不想用浮层：完成时选择「暂不发送」/按 Esc/点「隐藏」，然后在输入框手动发送即可；即使不关闭浮层，官方输入框和麦克风也保持可用。
 - 回退版本不会自动删除已保存的本地样本；如不再需要，请在回退前用「清空记录」清除，或在浏览器站点数据中删除 `voice-prompt-optimizer:samples:v1`。
 - 若确认发布功能因 DSH 升级失效，插件会在无法创建 bridge 时**只记录 warning 并跳过弹窗注册**；官方语音输入和手动发送仍可用，设置页仍可用。
+
+## 8. 验证记录（留档）
+
+每次执行本清单后，在 `.local/upgrade-regression-<日期>.md`（本地、不提交）留一份记录，至少包含：
+
+- 日期、执行人；
+- DSH 版本（以 `cordis_inspect` 的 `Runtime.getVersion` 为准）与插件版本/提交；
+- 自动检查结果：构建、typecheck、Vitest 文件数/用例数；
+- 运行时检查结果：`dsh-voice-sayprompt` 的 Config 条目、`settings.section` 与 `shell.overlay` 中的本插件条目、`speechToText` 服务契约；
+- 手动与语音项：实际勾选的条目，以及未执行项和原因（需要真实麦克风、真实模型调用或人工操作）；
+- 未通过项、回退版本与结论。

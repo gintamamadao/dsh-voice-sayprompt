@@ -5,6 +5,7 @@
  */
 
 import { compactSampleGlossaryMemory, compactSessionGlossaryCache } from './analysis-cache.js'
+import { compactDebugLog } from './debug-log.js'
 import { compactVoiceSamples } from './records.js'
 import { compactSessionPromptProfiles } from './session-profiles.js'
 
@@ -14,6 +15,7 @@ export function normalizeLocalStorage(): void {
     compactSessionPromptProfiles,
     compactSampleGlossaryMemory,
     compactSessionGlossaryCache,
+    compactDebugLog,
   ]
   for (const task of tasks) {
     try { task() } catch { /* local storage is best-effort */ }
