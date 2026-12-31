@@ -19,6 +19,7 @@ import type { DebugPayload, DebugStage } from './debug-trace.js'
 import { SAMPLE_FIELD } from './samples.js'
 import type { SamplePayload } from './samples.js'
 import type { SessionContextRegistry } from './contexts.js'
+import { takeSessionContext } from './contexts.js'
 import { createVoiceContextRoutes } from './routes.js'
 import type { VoiceContextRoute } from './routes.js'
 import {
@@ -123,7 +124,7 @@ export function apply(ctx: VoiceHostContext, rawConfig?: unknown): void {
   // settings page can change style, route, timeout, glossary etc. live.
   const readConfig = () => normalizeConfig(rawConfig)
   const selfId = readConfig().providerId
-  const sessionContexts: SessionContextRegistry = {}
+  const sessionContexts: SessionContextRegistry = { entries: [] }
 
   // Seeded before registration so snapshot() inside preparation.snapshot()
   // never has to call speechToText.snapshot() again (which would recurse).
@@ -171,8 +172,7 @@ export function apply(ctx: VoiceHostContext, rawConfig?: unknown): void {
       const config = readConfig()
       const chosen = base()
       if (chosen.provider === undefined) throw new Error(chosen.error)
-      const activeSession = sessionContexts.active
-      sessionContexts.active = undefined
+      const activeSession = takeSessionContext(sessionContexts)?.context ?? undefined
 
       // Use the official speech service and recognizer as-is; never send the
       // audio to an LLM or read a second microphone stream.

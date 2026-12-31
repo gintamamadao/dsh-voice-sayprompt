@@ -291,6 +291,60 @@ test('a synced session context is sent to the optimizer for the next transcripti
   await dispose(world)
 })
 
+test('two synced session contexts stay paired with their transcriptions in order', async () => {
+  const world = makeWorld()
+  apply(world.ctx, { globalPrompt: '全局规则' })
+  const route = world.routes.find(route => route.path === SESSION_CONTEXT_ROUTE)!
+  const sync = async (sessionId: string, prompt: string): Promise<void> => {
+    const response = await route.fetch(new Request(`http://localhost${SESSION_CONTEXT_ROUTE}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId,
+        context: { prompt, outline: `${sessionId} 提纲`, terms: [`${sessionId} 术语`] },
+      }),
+    }))
+    assert.equal(response.status, 200)
+  }
+  // The Client awaits each sync before starting its transcription. Two quick
+  // recordings can still deliver both syncs before the first transcribe.
+  await sync('s1', '会话一提示')
+  await sync('s2', '会话二提示')
+  const provider = world.registered.get(SELF)
+  for (let index = 0; index < 3; index += 1) {
+    await provider.transcribe({ audio: new Uint8Array([1]), language: 'zh' }, new AbortController().signal)
+  }
+  assert.match(world.calls.llmStream[0].system, /会话一提示/)
+  assert.doesNotMatch(world.calls.llmStream[0].system, /会话二提示/)
+  assert.match(world.calls.llmStream[1].system, /会话二提示/)
+  assert.doesNotMatch(world.calls.llmStream[1].system, /会话一提示/)
+  assert.doesNotMatch(world.calls.llmStream[2].system, /会话[一二]提示/)
+  await dispose(world)
+})
+
+test('an empty session context consumes its own slot without clearing an earlier context', async () => {
+  const world = makeWorld()
+  apply(world.ctx, { globalPrompt: '全局规则' })
+  const route = world.routes.find(route => route.path === SESSION_CONTEXT_ROUTE)!
+  const sync = async (sessionId: string, context: unknown): Promise<void> => {
+    const response = await route.fetch(new Request(`http://localhost${SESSION_CONTEXT_ROUTE}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId, context }),
+    }))
+    assert.equal(response.status, 200)
+  }
+  await sync('s1', { prompt: '会话一提示', outline: '会话一提纲', terms: ['会话一术语'] })
+  await sync('s2', null)
+  const provider = world.registered.get(SELF)
+  for (let index = 0; index < 2; index += 1) {
+    await provider.transcribe({ audio: new Uint8Array([1]), language: 'zh' }, new AbortController().signal)
+  }
+  assert.match(world.calls.llmStream[0].system, /会话一提示/)
+  assert.doesNotMatch(world.calls.llmStream[1].system, /会话一提示/)
+  await dispose(world)
+})
+
 test('a recognition error propagates and never reaches the model', async () => {
   const world = makeWorld({ baseError: new Error('recognition failed') })
   apply(world.ctx, {})

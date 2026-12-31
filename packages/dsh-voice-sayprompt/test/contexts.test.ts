@@ -4,16 +4,20 @@ import assert from 'node:assert/strict'
 import {
   GLOSSARY_SESSIONS_ROUTE,
   LEARN_ROUTE,
+  MAX_SESSION_CONTEXT_QUEUE,
   MAX_SESSION_MESSAGE_CHARS,
   MAX_SESSION_MESSAGES,
   MAX_SESSION_TOTAL_CHARS,
   REOPTIMIZE_ROUTE,
+  SESSION_CONTEXT_TTL_MS,
   SESSION_CONTEXT_ROUTE,
   SESSION_PROMPT_ROUTE,
   STATUS_ROUTE,
+  enqueueSessionContext,
   extractAllSessionMessages,
   extractFullSessionMessages,
   extractSentUserMessages,
+  takeSessionContext,
 } from '../src/contexts.js'
 import { createVoiceContextsApi } from '../src/context-api.js'
 
@@ -176,6 +180,27 @@ test('context API keeps the optional debugLog flag from the status route', async
   assert.deepEqual(await api.status(), {
     enabled: true, providerId: 'voice-prompt-optimizer', debugLog: true,
   })
+})
+
+test('session context queue pairs entries in order, drops stale ones and stays bounded', () => {
+  const context = { prompt: '会话提示', outline: '会话提纲', terms: ['旋涂'] }
+  const registry: Parameters<typeof enqueueSessionContext>[0] = { entries: [] }
+
+  enqueueSessionContext(registry, 's1', context, 1000)
+  enqueueSessionContext(registry, 's2', null, 1001)
+  assert.equal(takeSessionContext(registry, 1002)?.sessionId, 's1')
+  assert.deepEqual(takeSessionContext(registry, 1003)?.context, null)
+  assert.equal(takeSessionContext(registry, 1004), undefined)
+
+  enqueueSessionContext(registry, 'stale', context, 0)
+  enqueueSessionContext(registry, 'fresh', context, SESSION_CONTEXT_TTL_MS + 1000)
+  assert.equal(takeSessionContext(registry, SESSION_CONTEXT_TTL_MS + 1001)?.sessionId, 'fresh')
+
+  for (let index = 0; index < MAX_SESSION_CONTEXT_QUEUE + 5; index += 1) {
+    enqueueSessionContext(registry, `s${index}`, context, 2000 + index)
+  }
+  assert.equal(registry.entries.length, MAX_SESSION_CONTEXT_QUEUE)
+  assert.equal(registry.entries[0].sessionId, 's5')
 })
 
 test('context API maps HTTP failures and unknown responses safely', async () => {

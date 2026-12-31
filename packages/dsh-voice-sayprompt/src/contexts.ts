@@ -125,9 +125,53 @@ export interface SessionContextRequest {
 
 export type SessionContextResponse = { ok: true } | { ok: false; code: LearnErrorCode }
 
-/** In-memory slot set by the Client right before one SayPrompt transcription. */
+/** One queued session context set by the Client right before a SayPrompt transcription. */
+export interface SessionContextQueueEntry {
+  sessionId: string
+  context: SessionPromptContext | null
+  at: number
+}
+
+/**
+ * In-memory FIFO queue of session contexts. The Client awaits one sync right
+ * before starting each transcription, so pairing stays in order even when two
+ * quick recordings deliver both syncs before the first transcribe arrives.
+ */
 export interface SessionContextRegistry {
-  active?: SessionPromptContext & { sessionId: string }
+  entries: SessionContextQueueEntry[]
+}
+
+export const MAX_SESSION_CONTEXT_QUEUE = 16
+export const SESSION_CONTEXT_TTL_MS = 60_000
+
+/**
+ * Queue the context for one upcoming transcription. An empty context is
+ * queued too: it consumes its own slot instead of clearing an earlier one.
+ */
+export function enqueueSessionContext(
+  registry: SessionContextRegistry,
+  sessionId: string,
+  context: SessionPromptContext | null,
+  now: number = Date.now(),
+): void {
+  registry.entries.push({ sessionId, context, at: now })
+  while (registry.entries.length > MAX_SESSION_CONTEXT_QUEUE) registry.entries.shift()
+}
+
+/**
+ * Consume the context for the next transcription. Stale entries (for example
+ * a sync whose transcription never reached the provider) are dropped first.
+ */
+export function takeSessionContext(
+  registry: SessionContextRegistry,
+  now: number = Date.now(),
+): SessionContextQueueEntry | undefined {
+  while (registry.entries.length > 0) {
+    const entry = registry.entries.shift()
+    if (entry === undefined) break
+    if (now - entry.at <= SESSION_CONTEXT_TTL_MS) return entry
+  }
+  return undefined
 }
 
 export type LearnSuggestion =

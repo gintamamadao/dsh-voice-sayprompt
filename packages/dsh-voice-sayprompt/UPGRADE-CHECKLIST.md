@@ -182,7 +182,7 @@ pnpm test:sayprompt
 - [ ] Host 仍可通过 `ctx.inject(['connection'], scope => scope.connection.fetch.register(...))` 注册 owner-only 路由 `/api/voice-prompt-optimizer/status`（GET，返回 `enabled` 与 `providerId`）、`/api/voice-prompt-optimizer/reoptimize`（POST）、`/api/voice-prompt-optimizer/learn`（POST，仅分析本机样本并返回建议）、`/api/voice-prompt-optimizer/glossary-from-sessions`（POST，仅在你点击「从最近 5 个对话整理」时读取最近有效对话并返回术语建议）、`/api/voice-prompt-optimizer/session-prompt`（POST，整理当前会话）与 `/api/voice-prompt-optimizer/session-context`（POST，同步当前会话上下文）；旧的 `/apply-learn` 路由已移除
 - [ ] Host 仍提供 `sessionQuery.readSession(sessionId)`（返回完整 `events`），或至少 `sessions.get(sessionId).snapshotEvents()`；若两者都不可用，「整理当前会话」应只提示没有可用对话内容
 - [ ] Client 在每次 SayPrompt 转写前会先 POST `session-context`，并在「重新优化」请求中携带 `sessionPrompt`；`ReoptimizeRequest` 不再包含 `messages` 字段
-- [ ] Host 的 SayPrompt transcribe 仍会读取并在使用后清除当前同步的会话上下文；`buildSystemPrompt`/`buildUserContent` 仍能把会话 prompt、outline 和 terms 注入模型请求
+- [ ] Host 的 SayPrompt transcribe 仍会按 FIFO 顺序消费客户端同步的会话上下文（空上下文也占一个位置，超过 60 秒未消费的条目会被丢弃，队列上限 16）；`buildSystemPrompt`/`buildUserContent` 仍能把会话 prompt、outline 和 terms 注入模型请求
 - [ ] 开启 `debugLog` 时 Host 转写结果附带的 `saypromptDebug` 元数据仍会被 Client 桥接层在返回官方 Voice input 前剥离，并记录到本机调试日志；关闭时不附带
 - [ ] `/api/voice-prompt-optimizer/status` 在 `debugLog` 开启时仍返回 `debugLog: true`（关闭时省略），Client 只在开启时记录无 Host 元数据的转写失败
 - [ ] Client 的设置页仍能通过 `configForms` 表单保存 `globalPrompt` 与 `glossary`；只读或写入失败时按钮禁用或显示本地化错误，不影响优化和发送

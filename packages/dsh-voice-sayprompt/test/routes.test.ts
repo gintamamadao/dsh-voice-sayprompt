@@ -707,7 +707,7 @@ test('session prompt route reads all valid conversation turns and returns outlin
 })
 
 test('session context route sets and clears the active transcription context', async () => {
-  const registry: { active?: Record<string, unknown> } = {}
+  const registry: { entries: Array<{ sessionId: string; context: unknown; at: number }> } = { entries: [] }
   const routes = createVoiceContextRoutes(makeContext().ctx as any, () => DEFAULT_CONFIG, registry as any)
   const route = routes.find(item => item.path === SESSION_CONTEXT_ROUTE)!
   const setResponse = await route.fetch(postTo(SESSION_CONTEXT_ROUTE, {
@@ -715,12 +715,16 @@ test('session context route sets and clears the active transcription context', a
     context: { prompt: '提示', outline: '提纲', terms: ['旋涂'] },
   }))
   assert.deepEqual(await setResponse.json(), { ok: true })
-  assert.deepEqual(registry.active, {
-    sessionId: 's1', prompt: '提示', outline: '提纲', terms: ['旋涂'],
-  })
+  assert.equal(registry.entries.length, 1)
+  assert.equal(registry.entries[0].sessionId, 's1')
+  assert.equal(typeof registry.entries[0].at, 'number')
+  assert.deepEqual(registry.entries[0].context, { prompt: '提示', outline: '提纲', terms: ['旋涂'] })
   const clearResponse = await route.fetch(postTo(SESSION_CONTEXT_ROUTE, { sessionId: 's1', context: null }))
   assert.deepEqual(await clearResponse.json(), { ok: true })
-  assert.equal(registry.active, undefined)
+  assert.equal(registry.entries.length, 2)
+  assert.equal(registry.entries[1].sessionId, 's1')
+  assert.equal(typeof registry.entries[1].at, 'number')
+  assert.equal(registry.entries[1].context, null)
   assert.equal((await route.fetch(postTo(SESSION_CONTEXT_ROUTE, { sessionId: 's1', context: { prompt: '' } }))).status, 400)
 
   const noRegistry = createVoiceContextRoutes(makeContext().ctx as any, () => DEFAULT_CONFIG)

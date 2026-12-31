@@ -21,6 +21,7 @@ import type {
   SessionPromptResponse,
   VoiceStatusResponse,
 } from './contexts.js'
+import { enqueueSessionContext } from './contexts.js'
 import {
   analyzeSamples,
   analyzeRecentConversationsGlossary,
@@ -248,9 +249,7 @@ export function createVoiceContextRoutes(
         if (sessionContexts === undefined) {
           return json({ ok: false, code: 'config-unavailable' } satisfies SessionContextResponse)
         }
-        sessionContexts.active = input.context === null
-          ? undefined
-          : { sessionId: input.sessionId, ...input.context }
+        enqueueSessionContext(sessionContexts, input.sessionId, input.context)
         return json({ ok: true } satisfies SessionContextResponse)
       },
     },
