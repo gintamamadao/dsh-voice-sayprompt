@@ -27,8 +27,9 @@ export function hasStructuredDraft(snapshot: SessionInputStateLike | undefined):
   if (snapshot === undefined) return false
   if ((snapshot.attachmentIds?.length ?? 0) > 0) return true
   if ((snapshot.occurrences?.length ?? 0) > 0) return true
-  if (snapshot.claim !== undefined) return true
-  return /^\s*\/\S+(?:\s|$)/u.test(snapshot.draft)
+  // Command chips expose their claim in the official InputState. Plain text
+  // starting with "/" (for example a path) is not a structured draft.
+  return snapshot.claim !== undefined
 }
 
 function validOccurrences(

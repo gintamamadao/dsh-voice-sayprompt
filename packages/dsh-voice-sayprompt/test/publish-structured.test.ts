@@ -30,13 +30,14 @@ function afterSnapshot(draft = `看 @a.md 写${INSERTED}`): SessionInputStateLik
 }
 
 describe('structured draft helpers', () => {
-  it('detects reference chips, attachments, commands and leading slash commands', () => {
+  it('detects reference chips, attachments and command claims without flagging plain slash text', () => {
     expect(hasStructuredDraft({ draft: '普通文字' })).toBe(false)
     expect(hasStructuredDraft({ draft: '普通文字', occurrences: [] })).toBe(false)
     expect(hasStructuredDraft({ draft: '看 @a.md', occurrences: [{ offset: 2, length: 5 }] })).toBe(true)
     expect(hasStructuredDraft({ draft: '草稿', attachmentIds: ['att-1'] })).toBe(true)
-    expect(hasStructuredDraft({ draft: '/goal 做某事' })).toBe(true)
-    expect(hasStructuredDraft({ draft: '文字', claim: { name: 'goal' } })).toBe(true)
+    expect(hasStructuredDraft({ draft: '/goal 做某事' })).toBe(false)
+    expect(hasStructuredDraft({ draft: '/Users/me/file.txt' })).toBe(false)
+    expect(hasStructuredDraft({ draft: '/goal 做某事', claim: { name: 'goal' } })).toBe(true)
     expect(hasStructuredDraft(undefined)).toBe(false)
   })
 
