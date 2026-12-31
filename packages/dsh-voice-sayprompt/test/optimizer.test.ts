@@ -63,6 +63,9 @@ test('config normalization fills defaults and bounds numbers', () => {
   assert.equal(config.glossary, '')
   assert.equal(config.globalPrompt, '')
   assert.equal(config.fidelityCheck, true)
+  assert.equal(config.cleanFillers, false)
+  assert.equal(normalizeConfig({ cleanFillers: true }).cleanFillers, true)
+  assert.equal(normalizeConfig({ cleanFillers: 'yes' }).cleanFillers, false)
   assert.equal(normalizeConfig({ globalPrompt: ' 面向代码评审 ' }).globalPrompt, ' 面向代码评审 ')
   assert.equal(normalizeConfig({ globalPrompt: 42 }).globalPrompt, '')
   assert.equal(typeof Config.toJSON, 'function')
@@ -322,4 +325,112 @@ test('a model rewrite that keeps all protected tokens is accepted', async () => 
     await optimizeTranscript(ctx, { ...DEFAULT_CONFIG }, raw, new AbortController().signal),
     '请在 2026-12-20 前把 report-v2.pdf 发给 test@example.com。',
   )
+})
+
+test('fidelity repair asks the same model once and accepts the repaired output', async () => {
+  let call = 0
+  const { ctx, calls } = context({ stream: () => {
+    call += 1
+    const text = call === 1
+      ? '把配置文件里的配置项改成 2.5。'
+      : '请把 src/host/config.ts 里的配置项改成 2.5。'
+    return (async function* () {
+      yield { type: 'text-delta', index: 0, text }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    })()
+  } })
+  const raw = '把 src/host/config.ts 里的配置项改成 2.5。'
+  const result = await optimizeTranscriptResult(ctx, { ...DEFAULT_CONFIG }, raw, new AbortController().signal)
+  assert.equal(result.optimized, true)
+  assert.equal(result.text, '请把 src/host/config.ts 里的配置项改成 2.5。')
+  assert.equal(result.repaired, 1)
+  assert.equal(result.before, raw)
+  const streams = calls.filter(entry => entry.type === 'stream')
+  assert.equal(streams.length, 2)
+  assert.match(streams[1].options.messages[0].content[0].text, /src\/host\/config\.ts/)
+  assert.match(streams[1].options.messages[0].content[0].text, /必须原样保留/)
+})
+
+test('fidelity repair falls back with the missing count when the repair still loses a token', async () => {
+  let call = 0
+  const { ctx, calls } = context({ stream: () => {
+    call += 1
+    return (async function* () {
+      yield { type: 'text-delta', index: 0, text: '把配置文件里的配置项改成 2.5。' }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    })()
+  } })
+  const raw = '把 src/host/config.ts 里的配置项改成 2.5。'
+  const { result, warnings } = await quietWarnings(() =>
+    optimizeTranscriptResult(ctx, { ...DEFAULT_CONFIG }, raw, new AbortController().signal))
+  assert.equal(result.optimized, false)
+  assert.equal(result.code, 'fidelity')
+  assert.equal(result.missing, 1)
+  assert.equal(result.text, raw)
+  assert.equal(call, 2)
+  assert.equal(calls.filter(entry => entry.type === 'stream').length, 2)
+  assert.match(warnings.join('\n'), /protected token/)
+})
+
+test('relative length gate asks once to shorten and accepts the shorter rewrite', async () => {
+  let call = 0
+  const { ctx, calls } = context({ stream: () => {
+    call += 1
+    const text = call === 1 ? 'a'.repeat(320) : 'a'.repeat(120)
+    return (async function* () {
+      yield { type: 'text-delta', index: 0, text }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    })()
+  } })
+  const raw = 'x'.repeat(100)
+  const result = await optimizeTranscriptResult(ctx, { ...DEFAULT_CONFIG }, raw, new AbortController().signal)
+  assert.equal(result.optimized, true)
+  assert.equal(result.text, 'a'.repeat(120))
+  assert.equal(call, 2)
+  const streams = calls.filter(entry => entry.type === 'stream')
+  assert.match(streams[1].options.messages[0].content[0].text, /超过长度上限/)
+  assert.match(streams[1].options.messages[0].content[0].text, /250/)
+})
+
+test('relative length gate falls back when the rewrite is still too long', async () => {
+  let call = 0
+  const { ctx } = context({ stream: () => {
+    call += 1
+    return (async function* () {
+      yield { type: 'text-delta', index: 0, text: 'a'.repeat(320) }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    })()
+  } })
+  const raw = 'x'.repeat(100)
+  const { result } = await quietWarnings(() =>
+    optimizeTranscriptResult(ctx, { ...DEFAULT_CONFIG }, raw, new AbortController().signal))
+  assert.equal(result.optimized, false)
+  assert.equal(result.code, 'too-long')
+  assert.equal(result.text, raw)
+  assert.equal(call, 2)
+})
+
+test('local filler cleanup runs before the model and still applies when the model falls back', async () => {
+  const raw = '嗯，呃，帮我看一下旋涂的方案。'
+  const success = context({ stream: () => (async function* () {
+    yield { type: 'text-delta', index: 0, text: '请帮我看一下旋涂的方案。' }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  })() })
+  const result = await optimizeTranscriptResult(
+    success.ctx, { ...DEFAULT_CONFIG, cleanFillers: true }, raw, new AbortController().signal,
+  )
+  assert.equal(result.text, '请帮我看一下旋涂的方案。')
+  assert.equal(result.before, '帮我看一下旋涂的方案。')
+  const user = success.calls.find(entry => entry.type === 'stream').options.messages[0].content[0].text
+  assert.doesNotMatch(user, /嗯|呃/)
+
+  const failed = context({ prepareCall: async () => { throw new Error('model unavailable') } })
+  const { result: fallback, warnings } = await quietWarnings(() =>
+    optimizeTranscriptResult(
+      failed.ctx, { ...DEFAULT_CONFIG, cleanFillers: true }, raw, new AbortController().signal,
+    ))
+  assert.equal(fallback.optimized, false)
+  assert.equal(fallback.text, '帮我看一下旋涂的方案。')
+  assert.equal('before' in fallback, false)
+  assert.doesNotMatch(warnings.join('\n'), /嗯|呃/)
 })

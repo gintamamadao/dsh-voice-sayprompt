@@ -29,6 +29,7 @@ const BASE_VALUE = {
   globalPrompt: '',
   glossary: '',
   fidelityCheck: true,
+  cleanFillers: false,
   recordSamples: false,
 }
 
@@ -215,11 +216,14 @@ describe('voice optimizer settings page', () => {
 
     const enabled = container.querySelector<HTMLInputElement>('#vpo-enabled')!
     const fidelity = container.querySelector<HTMLInputElement>('#vpo-fidelity')!
+    const cleanFillers = container.querySelector<HTMLInputElement>('#vpo-clean-fillers')!
     const select = container.querySelector<HTMLSelectElement>('.vpo-select')!
     const textareas = Array.from(container.querySelectorAll<HTMLTextAreaElement>('.vpo-textarea'))
     const numberInputs = Array.from(container.querySelectorAll<HTMLInputElement>('input[type="number"]'))
     expect(enabled.checked).toBe(true)
     expect(fidelity.checked).toBe(true)
+    expect(cleanFillers).not.toBeNull()
+    expect(cleanFillers.checked).toBe(false)
     expect(select.value).toBe('prompt')
     expect(textareas).toHaveLength(1)
     expect(textareas[0].id).toBe('vpo-extra-instructions')
@@ -239,6 +243,9 @@ describe('voice optimizer settings page', () => {
 
     await act(async () => { fidelity.click() })
     expect(form.calls).toContainEqual(['fidelityCheck', false])
+
+    await act(async () => { cleanFillers.click() })
+    expect(form.calls).toContainEqual(['cleanFillers', true])
 
     await act(async () => {
       textareas[0].value = '面向代码评审'

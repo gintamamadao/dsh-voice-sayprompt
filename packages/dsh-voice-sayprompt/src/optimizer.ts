@@ -1,8 +1,16 @@
 /** Capture one LLM stream, validate its text, and degrade gracefully to the ASR result. */
 
-import { buildSystemPrompt, buildUserContent } from './prompts.js'
+import {
+  buildFidelityRepairInstruction,
+  buildLengthRepairInstruction,
+  buildRevisionContent,
+  buildSystemPrompt,
+  buildUserContent,
+} from './prompts.js'
 import { missingProtectedTokens } from './fidelity.js'
 import { applyGlossary, glossaryHint } from './glossary.js'
+import { cleanFillerWords } from './fillers.js'
+import { rewriteCharLimit } from './rewrite-policy.js'
 import type { VoiceConfig } from './config.js'
 import type { SessionPromptContext } from './contexts.js'
 
@@ -55,6 +63,12 @@ export interface OptimizeResult {
   text: string
   optimized: boolean
   code?: OptimizeFailureCode
+  /** Text before the model rewrite, when it differs from the final result. */
+  before?: string
+  /** Number of protected tokens restored by one repair pass. */
+  repaired?: number
+  /** Number of protected tokens still missing when optimization fell back. */
+  missing?: number
 }
 
 /**
@@ -155,8 +169,9 @@ export async function optimizeTranscriptResult(
 ): Promise<OptimizeResult> {
   const raw = String(rawText)
   if (!config.enabled) return { text: raw, optimized: false, code: 'disabled' }
-  // Configured glossary replacements are deterministic and run before the model.
-  const source = applyGlossary(raw, config.glossary)
+  // Glossary replacements and optional local filler cleanup are deterministic.
+  let source = applyGlossary(raw, config.glossary)
+  if (config.cleanFillers) source = cleanFillerWords(source)
   const trimmed = source.trim()
   const minChars = options.bypassMinChars === true ? 0 : config.minChars
   if (trimmed === '' || trimmed.length < minChars) return { text: source, optimized: false, code: 'short' }
@@ -172,49 +187,99 @@ export async function optimizeTranscriptResult(
   const timeout = new AbortController()
   const timer = setTimeout(() => timeout.abort(new Error('Prompt optimization timed out')), config.timeoutMs)
   const callSignal = AbortSignal.any([signal, timeout.signal])
+  const sessionContext = options.sessionPrompt
+  const system = buildSystemPrompt(
+    config.style,
+    config.extraInstructions,
+    glossaryHint(config.glossary),
+    config.globalPrompt,
+    sessionContext?.prompt ?? '',
+  )
 
-  try {
+  const runModel = async (userContent: string): Promise<string> => {
     const prepared = await ctx.llm.prepareCall(route, callSignal)
-    const sessionContext = options.sessionPrompt
     const stream = prepared.stream({
       ...prepared.config,
-      messages: [{ role: 'user', content: [{ type: 'text', text: buildUserContent(trimmed, sessionContext) }] }],
-      system: buildSystemPrompt(
-        config.style,
-        config.extraInstructions,
-        glossaryHint(config.glossary),
-        config.globalPrompt,
-        sessionContext?.prompt ?? '',
-      ),
+      messages: [{ role: 'user', content: [{ type: 'text', text: userContent }] }],
+      system,
       signal: callSignal,
     })
     const candidate = await collectModelText(stream)
-    const cleaned = applyGlossary(cleanModelOutput(candidate), config.glossary)
-    if (cleaned === '') {
+    return applyGlossary(cleanModelOutput(candidate), config.glossary)
+  }
+  const fallback = (code: OptimizeFailureCode, missing?: number): OptimizeResult => ({
+    text: source,
+    optimized: false,
+    code,
+    ...(missing === undefined ? {} : { missing }),
+  })
+
+  try {
+    let candidate = await runModel(buildUserContent(trimmed, sessionContext))
+    if (candidate === '') {
       console.warn(`${LOG_PREFIX} prompt optimization skipped: the model returned no usable text`)
-      return { text: source, optimized: false, code: 'empty-output' }
+      return fallback('empty-output')
     }
-    if (cleaned.length > config.maxOutputChars) {
-      console.warn(`${LOG_PREFIX} prompt optimization skipped: answer exceeded maxOutputChars`)
-      return { text: source, optimized: false, code: 'too-long' }
+
+    const missingFrom = (value: string): string[] => config.fidelityCheck === false
+      ? []
+      : missingProtectedTokens(source, value)
+
+    let repaired: number | undefined
+    const initiallyMissing = missingFrom(candidate)
+    if (initiallyMissing.length > 0) {
+      candidate = await runModel(buildRevisionContent(
+        source,
+        candidate,
+        buildFidelityRepairInstruction(initiallyMissing),
+        sessionContext,
+      ))
+      if (candidate === '') {
+        console.warn(`${LOG_PREFIX} prompt optimization skipped: the repair answer had no usable text`)
+        return fallback('empty-output')
+      }
+      const stillMissing = missingFrom(candidate)
+      if (stillMissing.length > 0) {
+        console.warn(`${LOG_PREFIX} prompt optimization skipped: ${stillMissing.length} protected token(s) missing after repair`)
+        return fallback('fidelity', stillMissing.length)
+      }
+      repaired = initiallyMissing.length
     }
-    if (config.fidelityCheck !== false) {
-      const missing = missingProtectedTokens(source, cleaned)
-      if (missing.length > 0) {
-        console.warn(`${LOG_PREFIX} prompt optimization skipped: ${missing.length} protected token(s) missing`)
-        return { text: source, optimized: false, code: 'fidelity' }
+
+    const maxChars = rewriteCharLimit(source.length, config.maxOutputChars)
+    if (candidate.length > maxChars) {
+      candidate = await runModel(buildRevisionContent(
+        source,
+        candidate,
+        buildLengthRepairInstruction(maxChars),
+        sessionContext,
+      ))
+      if (candidate === '') {
+        console.warn(`${LOG_PREFIX} prompt optimization skipped: the length repair answer had no usable text`)
+        return fallback('empty-output')
+      }
+      const missingAfterLength = missingFrom(candidate)
+      if (missingAfterLength.length > 0) {
+        console.warn(`${LOG_PREFIX} prompt optimization skipped: ${missingAfterLength.length} protected token(s) missing after length repair`)
+        return fallback('fidelity', missingAfterLength.length)
+      }
+      if (candidate.length > maxChars) {
+        console.warn(`${LOG_PREFIX} prompt optimization skipped: answer exceeded the length limit`)
+        return fallback('too-long')
       }
     }
-    return { text: cleaned, optimized: true }
+
+    return {
+      text: candidate,
+      optimized: true,
+      ...(candidate !== source ? { before: source } : {}),
+      ...(repaired === undefined ? {} : { repaired }),
+    }
   } catch (error) {
     if (signal.aborted) throw signal.reason ?? error
     const reason = timeout.signal.aborted ? 'timeout' : (error instanceof Error ? error.message : String(error))
     console.warn(`${LOG_PREFIX} prompt optimization skipped: ${reason}`)
-    return {
-      text: source,
-      optimized: false,
-      code: timeout.signal.aborted ? 'timeout' : 'model-error',
-    }
+    return fallback(timeout.signal.aborted ? 'timeout' : 'model-error')
   } finally {
     clearTimeout(timer)
   }

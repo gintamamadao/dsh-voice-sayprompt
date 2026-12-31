@@ -12,6 +12,8 @@ import { Config, DEFAULT_PROVIDER_NAME, normalizeConfig } from './config.js'
 export { Config }
 import { optimizeTranscriptResult } from './optimizer.js'
 import type { ModelStreamChunk, PreparedModelCall, VoiceModelRoute } from './optimizer.js'
+import { COMPLETION_FIELD } from './completion.js'
+import type { CompletionPayload } from './completion.js'
 import { SAMPLE_FIELD } from './samples.js'
 import type { SamplePayload } from './samples.js'
 import type { SessionContextRegistry } from './contexts.js'
@@ -188,6 +190,13 @@ export function apply(ctx: VoiceHostContext, rawConfig?: unknown): void {
         activeSession === undefined ? {} : { sessionPrompt: activeSession },
       )
       const next: SpeechTranscript = { ...transcript, text: outcome.text }
+      const completion: CompletionPayload = {
+        ...(outcome.before === undefined ? {} : { before: outcome.before }),
+        ...(outcome.repaired === undefined ? {} : { repaired: outcome.repaired }),
+        ...(outcome.missing === undefined ? {} : { missing: outcome.missing }),
+      }
+      const hasCompletion = Object.keys(completion).length > 0
+      if (hasCompletion) next[COMPLETION_FIELD] = completion
       const shouldRecord = config.recordSamples && config.enabled
       if (shouldRecord) {
         const sample: SamplePayload = {
@@ -197,7 +206,7 @@ export function apply(ctx: VoiceHostContext, rawConfig?: unknown): void {
         }
         next[SAMPLE_FIELD] = sample
       }
-      return outcome.text === transcript.text && !shouldRecord ? transcript : next
+      return outcome.text === transcript.text && !shouldRecord && !hasCompletion ? transcript : next
     },
   }
 

@@ -19,6 +19,7 @@ export interface VoiceConfig {
   globalPrompt: string
   glossary: string
   fidelityCheck: boolean
+  cleanFillers: boolean
   recordSamples: boolean
 }
 
@@ -40,6 +41,7 @@ export const DEFAULT_CONFIG: Readonly<VoiceConfig> = Object.freeze({
   globalPrompt: '',
   glossary: '',
   fidelityCheck: true,
+  cleanFillers: false,
   recordSamples: false,
 })
 
@@ -90,6 +92,7 @@ export const Config = z.object({
   globalPrompt: z.string().default('').volatile(),
   glossary: z.string().default('').volatile(),
   fidelityCheck: z.boolean().default(true).volatile(),
+  cleanFillers: z.boolean().default(false).volatile(),
   recordSamples: z.boolean().default(false).volatile(),
 })
 
@@ -130,6 +133,7 @@ export function normalizeConfig(raw: unknown): VoiceConfig {
       : '',
     glossary: text(value('glossary')).slice(0, 4000),
     fidelityCheck: value('fidelityCheck') !== false,
+    cleanFillers: value('cleanFillers') === true,
     recordSamples: value('recordSamples') === true,
   }
 }

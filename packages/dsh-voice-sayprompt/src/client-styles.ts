@@ -137,6 +137,15 @@ export const CSS = `
 .vpo-publish-error { margin: 0; color: var(--dsw-alias-state-error-primary); font-size: 13px; }
 .vpo-publish-success { margin: 0; color: var(--dsw-alias-state-success-primary); font-size: 13px; }
 .vpo-publish-text-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.vpo-inline-link { border: 0; background: transparent; padding: 6px 4px; margin: 0; font: inherit; font-size: 12px; line-height: 20px; font-weight: 500; color: var(--dsw-alias-label-secondary); cursor: pointer; border-radius: 6px; text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px; }
+.vpo-inline-link:hover { color: var(--dsw-alias-label-primary); text-decoration-color: currentColor; }
+.vpo-inline-link:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary, #2563eb); outline-offset: 2px; }
+.vpo-inline-link-accent { color: var(--dsw-alias-brand-primary, #2563eb); font-weight: 600; }
+.vpo-original-block { display: flex; flex-direction: column; gap: 5px; padding: 9px 11px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; background: var(--dsw-alias-bg-layer-1); }
+.vpo-original-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.vpo-original-label { font-size: 11.5px; font-weight: 600; letter-spacing: .02em; color: var(--dsw-alias-label-secondary); }
+.vpo-original-text { margin: 0; font-size: 12.5px; line-height: 1.55; color: var(--dsw-alias-label-secondary); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 78px; overflow: auto; }
+.vpo-scope-hint { margin: -5px 0 0; color: var(--dsw-alias-label-secondary); font-size: 11.5px; line-height: 1.5; }
 .vpo-publish-actions { display: flex; flex: none; justify-content: flex-end; gap: 8px; padding-top: 10px; border-top: 1px solid var(--dsw-alias-border-l1); background: inherit; }
 .vpo-session-chip { display: inline-flex; align-items: center; gap: 7px; flex: none; padding: 4px 11px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 999px; background: var(--dsw-alias-bg-layer-1, transparent); color: var(--dsw-alias-label-primary); font: inherit; font-size: 12px; line-height: 18px; font-weight: 600; cursor: pointer; }
 .vpo-session-chip:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,0.06)); }

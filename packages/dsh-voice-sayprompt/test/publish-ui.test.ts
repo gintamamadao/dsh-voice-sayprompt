@@ -786,4 +786,111 @@ describe('publish dialog UI', () => {
     expect(controller.dismiss).not.toHaveBeenCalled()
   })
 
+  it('expands the pre-optimization text on demand and restores it without sending', async () => {
+    const { overlay } = loadRegistration()
+    const controller = makeController({
+      phase: 'ready',
+      hidden: false,
+      sessionId: 's1',
+      text: '优化后的文本',
+      beforeText: '优化前的文本',
+      fullDraft: true,
+    })
+    await render(overlay.component, { t: (key: string) => key, publish: controller })
+    const dialog = document.querySelector<HTMLDivElement>('.vpo-publish-dialog')!
+    expect(dialog.querySelector('.vpo-original-block')).toBeNull()
+    const original = buttonByText(dialog, 'publishOriginal')!
+    expect(original).toBeDefined()
+    expect(original.getAttribute('aria-expanded')).toBe('false')
+
+    await act(async () => { original.click() })
+    const block = dialog.querySelector<HTMLDivElement>('.vpo-original-block')!
+    expect(block).not.toBeNull()
+    expect(block.textContent).toContain('publishBeforeTitle')
+    expect(block.textContent).toContain('优化前的文本')
+    expect(original.getAttribute('aria-expanded')).toBe('true')
+
+    const restore = buttonByText(block, 'publishRestoreBefore')!
+    await act(async () => { restore.click() })
+    const editor = dialog.querySelector<HTMLTextAreaElement>('textarea.vpo-publish-editor')!
+    expect(editor.value).toBe('优化前的文本')
+    expect(dialog.querySelector('.vpo-original-block')).toBeNull()
+    expect(dialog.textContent).toContain('publishRestoreDone')
+    expect(controller.confirm).not.toHaveBeenCalled()
+  })
+
+  it('shows repair success and fallback notices with the restored token count', async () => {
+    const { overlay } = loadRegistration()
+    const controller = makeController({
+      phase: 'ready',
+      hidden: false,
+      sessionId: 's1',
+      text: '优化后的文本',
+      repaired: 2,
+    })
+    const t = (key: string): string => key === 'publishRepaired'
+      ? '已自动补回 {count} 处关键信息。'
+      : key === 'publishMissing'
+        ? '仍有 {count} 处关键信息缺失，已保留优化前文本。'
+        : key
+    await render(overlay.component, { t, publish: controller })
+    expect(document.querySelector('.vpo-publish-success')!.textContent).toBe('已自动补回 2 处关键信息。')
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+
+    await act(async () => {
+      controller.set({ phase: 'ready', hidden: false, sessionId: 's1', text: '优化前文本', missing: 1 })
+    })
+    const alert = document.querySelector('[role="alert"]')!
+    expect(alert.textContent).toBe('仍有 1 处关键信息缺失，已保留优化前文本。')
+    expect(document.querySelector('.vpo-publish-success')).toBeNull()
+  })
+
+  it('shows a quiet scope hint for structured drafts and disables editing in read-only fallback', async () => {
+    const { overlay } = loadRegistration()
+    const controller = makeController({
+      phase: 'ready',
+      hidden: false,
+      sessionId: 's1',
+      text: '优化后的文本',
+      structured: true,
+    })
+    await render(overlay.component, { t: (key: string) => key, publish: controller })
+    const dialog = document.querySelector<HTMLDivElement>('.vpo-publish-dialog')!
+    expect(dialog.querySelector('.vpo-scope-hint')!.textContent).toBe('publishStructuredHint')
+    const editor = dialog.querySelector<HTMLTextAreaElement>('textarea.vpo-publish-editor')!
+    expect(editor.disabled).toBe(false)
+    expect(buttonByText(dialog, 'publishReoptimizeDirect')!.disabled).toBe(false)
+
+    await act(async () => {
+      controller.set({
+        phase: 'ready',
+        hidden: false,
+        sessionId: 's1',
+        text: '优化后的文本',
+        structured: true,
+        readOnly: true,
+        beforeText: '优化前的文本',
+      })
+    })
+    const readOnlyEditor = document.querySelector<HTMLTextAreaElement>('textarea.vpo-publish-editor')!
+    expect(readOnlyEditor.disabled).toBe(true)
+    expect(readOnlyEditor.readOnly).toBe(true)
+    expect(document.querySelector('.vpo-scope-hint')!.textContent).toBe('publishStructuredReadOnly')
+    expect(buttonByText(document, 'publishReoptimizeDirect')!.disabled).toBe(true)
+    expect(buttonByText(document, 'publishOriginal')).toBeUndefined()
+  })
+
+  it('maps a changed draft to its own localized action error', async () => {
+    const { overlay } = loadRegistration()
+    const controller = makeController({
+      phase: 'ready',
+      hidden: false,
+      sessionId: 's1',
+      text: '文本',
+      error: 'draft-changed',
+    })
+    await render(overlay.component, { t: (key: string) => key, publish: controller })
+    expect(document.querySelector('[role="alert"]')!.textContent).toBe('publishErrorDraftChanged')
+  })
+
 })

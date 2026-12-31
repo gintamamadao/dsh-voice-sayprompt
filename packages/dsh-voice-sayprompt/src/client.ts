@@ -6,7 +6,6 @@
  * through the normal settings document (no hand-written profile file edits).
  */
 import React from 'react'
-import { createPortal } from 'react-dom'
 
 import type { VoiceConfig } from './config.js'
 import { CSS } from './client-styles.js'
@@ -19,11 +18,7 @@ import {
   MAX_LEARN_TOTAL_CHARS,
   extractSentUserMessages,
 } from './contexts.js'
-import type {
-  GlossarySuggestion,
-  LearnErrorCode,
-  ReoptimizeErrorCode,
-} from './contexts.js'
+import type { GlossarySuggestion } from './contexts.js'
 import {
   clearSampleGlossaryMemory,
   loadSampleGlossaryMemory,
@@ -38,19 +33,15 @@ import { normalizeLocalStorage } from './local-normalize.js'
 import { parseGlossary } from './glossary.js'
 import { POLISH_SYSTEM, PROMPT_SYSTEM } from './prompts.js'
 import { createPublishBridge } from './publish.js'
+import { VoicePublishDialog } from './publish-dialog.js'
+import { learnErrorKey } from './error-keys.js'
 import type {
   PublishBridge,
-  PublishController,
-  PublishError,
   SampleRecorder,
   SessionInputLike,
   SpeechRemoteLike,
 } from './publish.js'
-import {
-  getSessionPromptProfile,
-  profileContext,
-  saveSessionPromptProfile,
-} from './session-profiles.js'
+import { getSessionPromptProfile, profileContext } from './session-profiles.js'
 import {
   addVoiceSample,
   clearVoiceSamples,
@@ -140,19 +131,13 @@ interface VoiceClientContext {
   inject?: (deps: string[], callback: (scope: InjectedPublishScope) => unknown) => unknown
 }
 
-interface VoicePublishDialogProps {
-  t: Translate
-  publish: PublishController
-  contextsApi?: VoiceContextsApi
-}
-
 const NS = 'voice-prompt-optimizer-settings'
 const h = React.createElement
 
     const ZH: Dictionary = {
       title: 'SayPrompt 设置',
       lead: '官方语音输入完成转写后，用已配置的模型整理成更清晰的 Prompt。修改立即生效。',
-      usageNotice: '注意：Prompt 的整理和优化（包括重新优化、会话资料整理、术语整理）会调用模型并消耗 API Token，费用按你配置的模型计。',
+      usageNotice: '注意：Prompt 的整理和优化（包括重新优化、必要的保真或长度修复、会话资料整理、术语整理）会调用模型并消耗 API Token，费用按你配置的模型计。',
       loading: '正在读取设置…',
       unavailable: '暂时找不到这份设置。请确认插件已启用，然后重新打开设置页。',
       readOnly: '当前配置是只读的。',
@@ -180,7 +165,9 @@ const h = React.createElement
       extraInstructions: '额外要求',
       extraInstructionsHint: '可选。例如：用简体中文，保留英文产品名。',
       fidelityCheck: '保真校验',
-      fidelityCheckHint: '数字、网址、路径或文件名从结果里消失时，改用原文。',
+      fidelityCheckHint: '数字、网址、路径或文件名从结果里消失时，先让模型修复一次，仍缺失才改用原文。',
+      cleanFillers: '本地清理口头禅',
+      cleanFillersHint: '优化前先在本地去掉「嗯、呃」等明显口头禅；不调用模型，模型回退时也生效。默认关闭。',
       recordSamples: '记录本机语音样本',
       recordSamplesHint: '默认关闭。仅保存在本机浏览器、不会上传；用于整理术语表建议，不会自动修改术语表。',
       samplesExport: '导出 JSON',
@@ -312,6 +299,15 @@ const h = React.createElement
       publishReoptimizeDirect: '重新优化当前文本',
       publishReoptimizing: '正在重新优化…',
       publishReoptimizeDone: '已重新优化。',
+      publishOriginal: '原文',
+      publishBeforeTitle: '优化前文本',
+      publishRestoreBefore: '恢复为优化前文本',
+      publishRestoreDone: '已恢复为优化前文本。',
+      publishStructuredHint: '当前草稿含引用或附件，本次仅编辑语音转写部分。',
+      publishStructuredReadOnly: '当前草稿含引用或附件，请在官方输入框中继续编辑。',
+      publishRepaired: '已自动补回 {count} 处关键信息。',
+      publishMissing: '仍有 {count} 处关键信息缺失，已保留优化前文本。',
+      publishErrorDraftChanged: '官方输入框内容已变化，请在输入框中手动发送或重试。',
       reoptErrorInvalid: '请求无效，请重试。',
       reoptErrorDisabled: 'Prompt 优化已关闭，请在 SayPrompt 设置中启用。',
       reoptErrorNoRoute: '当前没有可用的优化模型，请检查模型设置。',
@@ -327,7 +323,7 @@ const h = React.createElement
     const EN: Dictionary = {
       title: 'SayPrompt settings',
       lead: 'After official Voice input transcribes, a configured model turns the text into a clearer prompt. Changes apply immediately.',
-      usageNotice: 'Note: prompt processing and optimization (including re-optimization, session notes and glossary suggestions) call your configured model and consume API tokens, billed by that model.',
+      usageNotice: 'Note: prompt processing and optimization (including re-optimization, one fidelity or length repair when needed, session notes and glossary suggestions) call your configured model and consume API tokens, billed by that model.',
       loading: 'Loading settings…',
       unavailable: 'These settings are not available. Check that the plugin is enabled, then reopen Settings.',
       readOnly: 'This configuration is read-only.',
@@ -355,7 +351,9 @@ const h = React.createElement
       extraInstructions: 'Extra instructions',
       extraInstructionsHint: 'Optional. For example: use Simplified Chinese and keep English product names.',
       fidelityCheck: 'Fidelity check',
-      fidelityCheckHint: 'Keep the source transcript if a number, URL, path, or filename disappears.',
+      fidelityCheckHint: 'If a number, URL, path, or filename disappears, let the model repair it once before falling back to the source transcript.',
+      cleanFillers: 'Clean filler words locally',
+      cleanFillersHint: 'Remove obvious fillers such as “um” and “uh” locally before optimization. No model call; still applies when the model falls back. Off by default.',
       recordSamples: 'Record voice samples on this device',
       recordSamplesHint: 'Off by default. Stored only in this browser and never uploaded; used for glossary suggestions, never changes the glossary automatically.',
       samplesExport: 'Export JSON',
@@ -487,6 +485,15 @@ const h = React.createElement
       publishReoptimizeDirect: 'Re-optimize text',
       publishReoptimizing: 'Re-optimizing…',
       publishReoptimizeDone: 'Re-optimized.',
+      publishOriginal: 'Original',
+      publishBeforeTitle: 'Before optimization',
+      publishRestoreBefore: 'Restore before optimization',
+      publishRestoreDone: 'Restored the text before optimization.',
+      publishStructuredHint: 'This draft contains references or attachments. Only the voice transcript is edited here.',
+      publishStructuredReadOnly: 'This draft contains references or attachments. Continue editing in the composer.',
+      publishRepaired: 'Restored {count} key details.',
+      publishMissing: '{count} key details are still missing. Kept the text before optimization.',
+      publishErrorDraftChanged: 'The composer draft changed. Please send from the composer or try again.',
       reoptErrorInvalid: 'The request was invalid. Try again.',
       reoptErrorDisabled: 'Prompt optimization is off. Enable it in SayPrompt settings.',
       reoptErrorNoRoute: 'No optimization model is available. Check the model settings.',
@@ -1064,6 +1071,16 @@ const h = React.createElement
               h('label', { htmlFor: 'vpo-fidelity', className: 'vpo-label' }, t('fidelityCheck')),
               h('div', { className: 'vpo-hint' }, t('fidelityCheckHint'))
             )
+          ),
+          h('div', { className: 'vpo-check' },
+            h('input', {
+              id: 'vpo-clean-fillers', type: 'checkbox', checked: value.cleanFillers === true, disabled,
+              onChange: event => { void commit('cleanFillers', event.target.checked) },
+            }),
+            h('div', null,
+              h('label', { htmlFor: 'vpo-clean-fillers', className: 'vpo-label' }, t('cleanFillers')),
+              h('div', { className: 'vpo-hint' }, t('cleanFillersHint'))
+            )
           )
         ),
         h('section', { className: 'vpo-card' },
@@ -1462,665 +1479,6 @@ const h = React.createElement
           settingsTab('global', t('settingsTabGlobal')),
         ),
         section === 'basic' ? basicPanel : globalPanel,
-      )
-    }
-
-    function publishErrorKey(error: PublishError): string {
-      if (error === 'session-changed') return 'publishErrorSessionChanged'
-      if (error === 'send-failed') return 'publishErrorSendFailed'
-      return 'publishErrorNoSession'
-    }
-
-    function reoptErrorKey(code: ReoptimizeErrorCode): string {
-      switch (code) {
-        case 'invalid': return 'reoptErrorInvalid'
-        case 'disabled': return 'reoptErrorDisabled'
-        case 'no-route': return 'reoptErrorNoRoute'
-        case 'timeout': return 'reoptErrorTimeout'
-        case 'model-error': return 'reoptErrorModel'
-        case 'empty-output': return 'reoptErrorEmptyOutput'
-        case 'too-long': return 'reoptErrorTooLong'
-        case 'fidelity': return 'reoptErrorFidelity'
-        case 'short': return 'reoptErrorShort'
-        case 'network': return 'reoptErrorNetwork'
-        default: return 'reoptErrorModel'
-      }
-    }
-
-    function learnErrorKey(code: LearnErrorCode): string {
-      switch (code) {
-        case 'invalid': return 'publishLearnFailedInvalid'
-        case 'no-route': return 'publishLearnFailedNoRoute'
-        case 'timeout': return 'publishLearnFailedTimeout'
-        case 'model-error': return 'publishLearnFailedModel'
-        case 'empty-output':
-        case 'bad-output': return 'publishLearnFailedOutput'
-        case 'too-long': return 'publishLearnFailedTooLong'
-        case 'config-unavailable':
-        case 'save-failed': return 'publishLearnFailedConfig'
-        case 'no-conversation': return 'publishLearnNoConversation'
-        case 'network': return 'publishLearnFailedNetwork'
-        default: return 'publishLearnFailedModel'
-      }
-    }
-
-    function InfoIcon(props: { label: string; text: string }): React.ReactElement {
-      return h('button', {
-        type: 'button',
-        className: 'vpo-info-btn',
-        'aria-label': props.label,
-        title: props.text,
-      }, '?')
-    }
-
-    interface SessionSuggestion {
-      summary: string
-      outline: string
-      terms: string[]
-      prompt: string
-    }
-
-    function VoicePublishDialog(props: VoicePublishDialogProps): React.ReactElement | null {
-      const { t, publish } = props
-      const api = props.contextsApi ?? defaultVoiceContextsApi
-      const state = React.useSyncExternalStore(publish.subscribe, publish.getSnapshot, publish.getSnapshot)
-      const visible = state.phase !== 'idle' && !state.hidden
-      const dialogRef = React.useRef<HTMLDivElement | null>(null)
-      const sessionDialogRef = React.useRef<HTMLDivElement | null>(null)
-      const sessionTriggerRef = React.useRef<HTMLButtonElement | null>(null)
-      const editorRef = React.useRef<HTMLTextAreaElement | null>(null)
-      const [editedText, setEditedText] = React.useState('')
-      const [reoptimizing, setReoptimizing] = React.useState(false)
-      const [reoptNotice, setReoptNotice] = React.useState<{ ok: boolean; key: string } | null>(null)
-      const [panelLayout, setPanelLayout] = React.useState<{ top: number; bottom: number; maxHeight: number } | null>(null)
-      const [sessionDialogOpen, setSessionDialogOpen] = React.useState(false)
-      const [sessionTab, setSessionTab] = React.useState<'outline' | 'terms' | 'prompt'>('outline')
-      const [profileTick, setProfileTick] = React.useState(0)
-      const [sessionBusy, setSessionBusy] = React.useState(false)
-      const [sessionApplyBusy, setSessionApplyBusy] = React.useState(false)
-      const [sessionSuggestion, setSessionSuggestion] = React.useState<SessionSuggestion | null>(null)
-      const [sessionNotice, setSessionNotice] = React.useState<{ ok: boolean; key: string } | null>(null)
-      const reoptAbortRef = React.useRef<AbortController | null>(null)
-      const sessionAbortRef = React.useRef<AbortController | null>(null)
-      const sessionWasOpenRef = React.useRef(false)
-
-      React.useEffect(() => {
-        if (state.phase !== 'ready') return
-        setEditedText(state.text ?? '')
-        setReoptNotice(null)
-      }, [state.phase, state.text])
-
-      React.useEffect(() => {
-        setSessionSuggestion(null)
-        setSessionNotice(null)
-        setSessionDialogOpen(false)
-      }, [state.sessionId])
-
-      React.useEffect(() => {
-        setSessionSuggestion(null)
-        setSessionNotice(null)
-      }, [state.text])
-
-      React.useEffect(() => {
-        if (visible && state.phase === 'ready') return
-        reoptAbortRef.current?.abort()
-        reoptAbortRef.current = null
-        setReoptimizing(false)
-        sessionAbortRef.current?.abort()
-        sessionAbortRef.current = null
-        setSessionBusy(false)
-        setSessionApplyBusy(false)
-        setSessionSuggestion(null)
-        setSessionNotice(null)
-        setSessionDialogOpen(false)
-      }, [visible, state.phase])
-
-      React.useEffect(() => () => {
-        reoptAbortRef.current?.abort()
-        sessionAbortRef.current?.abort()
-      }, [])
-
-      React.useEffect(() => {
-        if (!visible) return undefined
-        type Layout = { top: number; bottom: number; maxHeight: number }
-        const apply = (next: Layout | null): void => {
-          setPanelLayout((previous) => {
-            if (previous === null && next === null) return previous
-            if (previous !== null && next !== null
-              && previous.top === next.top
-              && previous.bottom === next.bottom
-              && previous.maxHeight === next.maxHeight) return previous
-            return next
-          })
-        }
-        const isUsableCard = (card: HTMLElement): boolean => {
-          const rect = card.getBoundingClientRect()
-          return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < window.innerHeight
-        }
-        const findComposerCard = (): HTMLElement | null => {
-          const cards = Array.from(document.querySelectorAll<HTMLElement>('[data-composer-card]'))
-          if (state.sessionId !== undefined) {
-            const exact = cards.find(card => card.getAttribute('data-composer-session') === state.sessionId && isUsableCard(card))
-            if (exact !== undefined) return exact
-          }
-          return cards.find(isUsableCard) ?? null
-        }
-        let observedTarget: Element | null = null
-        let resizeObserver: ResizeObserver | undefined
-        const measure = (): void => {
-          const card = findComposerCard()
-          const target = card?.parentElement ?? card
-          if (target !== observedTarget) {
-            resizeObserver?.disconnect()
-            resizeObserver = undefined
-            observedTarget = target
-            if (target !== null && typeof ResizeObserver !== 'undefined') {
-              resizeObserver = new ResizeObserver(() => measure())
-              resizeObserver.observe(target)
-            }
-          }
-          if (card === null) {
-            apply(null)
-            return
-          }
-          const rect = card.getBoundingClientRect()
-          const viewportHeight = window.innerHeight
-          const gap = 12
-          const top = rect.top - gap - 64 < 220 ? 16 : 64
-          const available = Math.max(0, Math.round(rect.top - gap - top))
-          const bottom = Math.max(0, Math.round(viewportHeight - rect.top + gap))
-          apply({ top, bottom, maxHeight: available })
-        }
-        measure()
-        window.addEventListener('resize', measure)
-        window.visualViewport?.addEventListener('resize', measure)
-        return () => {
-          resizeObserver?.disconnect()
-          window.removeEventListener('resize', measure)
-          window.visualViewport?.removeEventListener('resize', measure)
-        }
-      }, [visible, state.sessionId])
-
-      React.useEffect(() => {
-        if (!visible) return undefined
-        const onKeyDown = (event: KeyboardEvent): void => {
-          if (event.key !== 'Escape') return
-          const target = event.target
-          if (sessionDialogOpen) {
-            const sessionDialog = sessionDialogRef.current
-            if (sessionDialog !== null && target instanceof Node && sessionDialog.contains(target)) {
-              event.preventDefault()
-              event.stopPropagation()
-              setSessionDialogOpen(false)
-              return
-            }
-          }
-          const dialog = dialogRef.current
-          if (dialog === null || !(target instanceof Node) || !dialog.contains(target)) return
-          event.preventDefault()
-          event.stopPropagation()
-          publish.dismiss(state.phase === 'ready' ? editedText : undefined)
-        }
-        document.addEventListener('keydown', onKeyDown, true)
-        return () => document.removeEventListener('keydown', onKeyDown, true)
-      }, [visible, publish, state.phase, editedText, sessionDialogOpen])
-
-      React.useEffect(() => {
-        if (!visible || state.phase !== 'ready') return undefined
-        return publish.subscribeDraft((draft) => {
-          if (draft === undefined) return
-          if (draft === '') {
-            publish.dismiss()
-            return
-          }
-          if (document.activeElement === editorRef.current) return
-          if (state.fullDraft !== true && draft !== state.text) return
-          setEditedText(draft)
-          setReoptNotice(null)
-        })
-      }, [visible, state.phase, state.sessionId, state.fullDraft, state.text, publish])
-
-      React.useEffect(() => {
-        if (!visible) return undefined
-        const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
-        return () => {
-          if (!previous || !previous.isConnected) return
-          const active = document.activeElement
-          if (active === null || active === document.body
-            || (active instanceof Node && dialogRef.current?.contains(active) === true)) {
-            previous.focus()
-          }
-        }
-      }, [visible])
-
-      React.useEffect(() => {
-        if (!visible || state.phase !== 'ready') return
-        editorRef.current?.focus()
-      }, [visible, state.phase])
-
-      React.useEffect(() => {
-        if (sessionDialogOpen && state.phase === 'ready') {
-          sessionDialogRef.current?.focus()
-        }
-      }, [sessionDialogOpen, state.phase])
-
-      React.useEffect(() => {
-        if (sessionWasOpenRef.current && !sessionDialogOpen) {
-          sessionTriggerRef.current?.focus()
-        }
-        sessionWasOpenRef.current = sessionDialogOpen
-      }, [sessionDialogOpen])
-
-      React.useEffect(() => {
-        if (sessionDialogOpen) return
-        // Closing the notes dialog abandons any in-flight conversational analysis.
-        sessionAbortRef.current?.abort()
-        sessionAbortRef.current = null
-        setSessionBusy(false)
-      }, [sessionDialogOpen])
-
-      const sessionProfile = React.useMemo(
-        () => (state.sessionId === undefined ? undefined : getSessionPromptProfile(state.sessionId)),
-        [state.sessionId, profileTick],
-      )
-
-      if (!visible) return null
-
-      const title = state.phase === 'ready' ? t('publishReadyTitle') : t('publishWorkingTitle')
-      const errorKey = state.error === undefined ? null : publishErrorKey(state.error)
-      const canConfirm = editedText.trim() !== ''
-      const canReoptimizeDirect = canConfirm && !reoptimizing
-      const chipTitle = state.sessionId === undefined
-        ? t('publishSessionUnavailable')
-        : t(sessionProfile === undefined ? 'publishSessionChipMissing' : 'publishSessionChipConfigured')
-      const sessionDialogVisible = sessionDialogOpen && state.phase === 'ready' && state.sessionId !== undefined
-      const sessionData: { summary?: string; outline: string; terms: string[]; prompt: string } | undefined = sessionSuggestion ?? sessionProfile
-      const sessionSummary = sessionData?.summary ?? ''
-      const canApplySession = sessionSuggestion !== null
-        ? sessionSuggestion.prompt.trim() !== '' && sessionSuggestion.outline.trim() !== ''
-        : sessionProfile !== undefined
-      const panelStyle = panelLayout === null
-        ? undefined
-        : { top: 'auto', bottom: `${panelLayout.bottom}px`, maxHeight: `${panelLayout.maxHeight}px` }
-
-      const runReoptimize = (): void => {
-        if (!canConfirm || reoptimizing) return
-        reoptAbortRef.current?.abort()
-        const controller = new AbortController()
-        reoptAbortRef.current = controller
-        setReoptimizing(true)
-        setReoptNotice(null)
-        const sessionContext = profileContext(sessionProfile)
-        void api.reoptimize({
-          text: editedText,
-          ...(sessionContext === null ? {} : { sessionPrompt: sessionContext }),
-        }, controller.signal)
-          .then((result) => {
-            if (controller.signal.aborted || reoptAbortRef.current !== controller) return
-            if (result.ok) {
-              setEditedText(result.text)
-              setReoptNotice({ ok: true, key: 'publishReoptimizeDone' })
-            } else {
-              setReoptNotice({ ok: false, key: reoptErrorKey(result.code) })
-            }
-          })
-          .catch(() => {
-            if (controller.signal.aborted || reoptAbortRef.current !== controller) return
-            setReoptNotice({ ok: false, key: 'reoptErrorNetwork' })
-          })
-          .finally(() => {
-            if (reoptAbortRef.current !== controller) return
-            reoptAbortRef.current = null
-            setReoptimizing(false)
-          })
-      }
-
-      const openSessionDialog = (): void => {
-        if (state.sessionId === undefined || reoptimizing) return
-        sessionAbortRef.current?.abort()
-        sessionAbortRef.current = null
-        setSessionBusy(false)
-        setSessionApplyBusy(false)
-        setSessionSuggestion(null)
-        setSessionNotice(null)
-        setSessionTab('outline')
-        setSessionDialogOpen(true)
-      }
-
-      const runSessionPrompt = (): void => {
-        if (sessionBusy || sessionApplyBusy || state.sessionId === undefined) return
-        sessionAbortRef.current?.abort()
-        const controller = new AbortController()
-        sessionAbortRef.current = controller
-        setSessionBusy(true)
-        setSessionSuggestion(null)
-        setSessionNotice(null)
-        void api.sessionPrompt({ sessionId: state.sessionId }, controller.signal)
-          .then((result) => {
-            if (controller.signal.aborted || sessionAbortRef.current !== controller) return
-            if (result.ok) {
-              setSessionSuggestion({
-                summary: result.summary,
-                outline: result.outline,
-                terms: result.terms,
-                prompt: result.prompt,
-              })
-              setSessionTab('outline')
-            } else {
-              setSessionNotice({ ok: false, key: learnErrorKey(result.code) })
-            }
-          })
-          .catch(() => {
-            if (controller.signal.aborted || sessionAbortRef.current !== controller) return
-            setSessionNotice({ ok: false, key: learnErrorKey('network') })
-          })
-          .finally(() => {
-            if (sessionAbortRef.current !== controller) return
-            sessionAbortRef.current = null
-            setSessionBusy(false)
-          })
-      }
-
-      const applySession = (): void => {
-        if (sessionApplyBusy || sessionBusy || !canApplySession || state.sessionId === undefined) return
-        const sessionId = state.sessionId
-        const suggestion = sessionSuggestion
-        const next = suggestion !== null
-          ? {
-            sessionId,
-            updatedAt: new Date().toISOString(),
-            summary: suggestion.summary,
-            outline: suggestion.outline,
-            terms: suggestion.terms,
-            prompt: suggestion.prompt,
-          }
-          : sessionProfile
-        if (next === undefined) return
-        setSessionApplyBusy(true)
-        setSessionNotice(null)
-        if (suggestion !== null) {
-          if (!saveSessionPromptProfile(next)) {
-            setSessionNotice({ ok: false, key: 'publishSessionSaveFailed' })
-            setSessionApplyBusy(false)
-            return
-          }
-          setSessionSuggestion(null)
-          setProfileTick(value => value + 1)
-        }
-        const sync = typeof api.syncSessionContext === 'function'
-          ? api.syncSessionContext({
-            sessionId: next.sessionId,
-            context: { prompt: next.prompt, outline: next.outline, terms: next.terms },
-          })
-          : Promise.resolve({ ok: true as const })
-        void sync.then((result) => {
-          setSessionNotice(result.ok
-            ? { ok: true, key: 'publishSessionApplied' }
-            : { ok: false, key: 'publishSessionSyncFailed' })
-        }).catch(() => {
-          setSessionNotice({ ok: false, key: 'publishSessionSyncFailed' })
-        }).finally(() => {
-          setSessionApplyBusy(false)
-        })
-      }
-
-      const sessionTabButton = (
-        id: 'outline' | 'terms' | 'prompt',
-        label: string,
-      ): React.ReactElement => h('button', {
-        type: 'button',
-        role: 'tab',
-        'aria-selected': sessionTab === id,
-        className: 'vpo-session-tab' + (sessionTab === id ? ' active' : ''),
-        onClick: () => setSessionTab(id),
-      }, label)
-
-      const onDialogKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
-        if (event.key === 'Enter' && state.phase === 'ready' && !event.shiftKey
-          && !event.nativeEvent.isComposing && !event.altKey) {
-          const target = event.target as HTMLElement | null
-          const interactive = target !== null && (
-            target.tagName === 'TEXTAREA'
-            || target.tagName === 'INPUT'
-            || target.tagName === 'BUTTON'
-            || target.isContentEditable
-          )
-          if (!interactive) {
-            event.preventDefault()
-            if (!event.repeat && canConfirm && !reoptimizing) publish.confirm(editedText)
-            return
-          }
-        }
-      }
-
-      if (sessionDialogVisible) {
-        return createPortal(
-          h('div', { className: 'vpo-publish-root', role: 'presentation' },
-            h('style', { dangerouslySetInnerHTML: { __html: CSS } }),
-            h('div', {
-              ref: sessionDialogRef,
-              className: 'vpo-session-dialog',
-              role: 'dialog',
-              'aria-label': t('publishSessionDialogTitle'),
-              tabIndex: -1,
-              style: panelStyle,
-            },
-              h('div', { className: 'vpo-session-head' },
-                h('div', { className: 'vpo-session-title-wrap' },
-                  h('span', { className: 'vpo-session-eyebrow' }, t('publishSessionEyebrow')),
-                  h('h2', { className: 'vpo-session-title' },
-                    t('publishSessionDialogTitle'),
-                    h('span', {
-                      className: 'vpo-session-badge' + (sessionProfile === undefined ? '' : ' is-configured'),
-                    }, t(sessionProfile === undefined ? 'publishSessionBadgeMissing' : 'publishSessionBadgeConfigured')),
-                  ),
-                ),
-                h('button', {
-                  type: 'button',
-                  className: 'vpo-publish-btn vpo-publish-btn-ghost',
-                  onClick: () => setSessionDialogOpen(false),
-                }, t('publishSessionClose')),
-              ),
-              h('div', { className: 'vpo-session-body' },
-                sessionSuggestion !== null
-                  ? h('p', { className: 'vpo-session-preview-note' }, t('publishSessionPreviewNote'))
-                  : null,
-                sessionSummary !== ''
-                  ? h('p', {
-                    className: 'vpo-publish-summary',
-                    title: sessionSummary,
-                  }, `${t('publishLearnSummary')} ${sessionSummary}`)
-                  : null,
-                sessionBusy
-                  ? h('div', {
-                    className: 'vpo-publish-progress',
-                    role: 'progressbar',
-                    'aria-label': t('publishSessionRunning'),
-                  })
-                  : null,
-                sessionNotice !== null
-                  ? h('p', {
-                    className: sessionNotice.ok ? 'vpo-publish-success' : 'vpo-publish-error',
-                    role: sessionNotice.ok ? 'status' : 'alert',
-                  }, t(sessionNotice.key))
-                  : null,
-                sessionData !== undefined
-                  ? h(React.Fragment, null,
-                    h('div', {
-                      className: 'vpo-session-tabs',
-                      role: 'tablist',
-                      'aria-label': t('publishSessionTabsLabel'),
-                    },
-                      sessionTabButton('outline', t('publishSessionTabOutline')),
-                      sessionTabButton('terms', t('publishSessionTabTerms')),
-                      sessionTabButton('prompt', t('publishSessionTabPrompt')),
-                    ),
-                    sessionTab === 'outline'
-                      ? h('div', { className: 'vpo-session-panel', role: 'tabpanel' },
-                        h('h3', null, t('publishSessionOutline')),
-                        h('pre', { className: 'vpo-session-text' }, sessionData.outline),
-                      )
-                      : sessionTab === 'terms'
-                        ? h('div', { className: 'vpo-session-panel', role: 'tabpanel' },
-                          h('h3', null, t('publishSessionTerms')),
-                          sessionData.terms.length === 0
-                            ? h('p', { className: 'vpo-publish-hint' }, t('publishSessionNoTerms'))
-                            : h('ul', null, sessionData.terms.map(term =>
-                              h('li', { key: term }, term))),
-                        )
-                        : h('div', { className: 'vpo-session-panel', role: 'tabpanel' },
-                          h('h3', null, t('publishSessionPromptPreview')),
-                          h('pre', { className: 'vpo-session-text' }, sessionData.prompt),
-                        ),
-                  )
-                  : sessionBusy
-                    ? null
-                    : h('p', { className: 'vpo-session-empty' }, t('publishSessionEmpty')),
-              ),
-              h('div', { className: 'vpo-session-foot' },
-                h('span', { className: 'vpo-publish-hint' }, t('publishSessionDialogHint')),
-                h('div', { className: 'vpo-session-foot-actions' },
-                  h('button', {
-                    type: 'button',
-                    className: 'vpo-publish-btn',
-                    disabled: sessionBusy || sessionApplyBusy || state.sessionId === undefined,
-                    onClick: runSessionPrompt,
-                  }, t(sessionBusy
-                    ? 'publishSessionRunning'
-                    : (sessionData === undefined ? 'publishSessionAction' : 'publishSessionRegenerate'))),
-                  h('button', {
-                    type: 'button',
-                    className: 'vpo-publish-btn vpo-publish-btn-primary',
-                    disabled: sessionBusy || sessionApplyBusy || !canApplySession,
-                    onClick: applySession,
-                  }, t('publishSessionApply')),
-                ),
-              ),
-            ),
-          ),
-          document.body,
-        )
-      }
-
-      return createPortal(
-        h('div', { className: 'vpo-publish-root', role: 'presentation' },
-          h('div', {
-            ref: dialogRef,
-            className: 'vpo-publish-dialog',
-            role: 'dialog',
-            'aria-label': title,
-            tabIndex: -1,
-            style: panelStyle,
-            onKeyDown: onDialogKeyDown,
-          },
-            h('style', { dangerouslySetInnerHTML: { __html: CSS } }),
-            h('div', { className: 'vpo-publish-header' },
-              h('h2', { className: 'vpo-publish-title' }, title),
-              InfoIcon({
-                label: t('publishHelpLabel'),
-                text: t(state.phase === 'ready' ? 'publishReadyHint' : 'publishWorkingHint'),
-              }),
-            ),
-            h('div', { className: 'vpo-publish-body' },
-              state.phase === 'ready'
-                ? h(React.Fragment, null,
-                  h('textarea', {
-                    ref: editorRef,
-                    className: 'vpo-publish-editor',
-                    'aria-label': t('publishEditLabel'),
-                    value: editedText,
-                    rows: 5,
-                    disabled: reoptimizing,
-                    onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => {
-                      setEditedText(event.currentTarget.value)
-                      setReoptNotice(null)
-                    },
-                    onBlur: (event: React.FocusEvent<HTMLTextAreaElement>) => {
-                      publish.syncDraft(event.currentTarget.value)
-                    },
-                    onKeyDown: (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-                      if (event.key !== 'Enter') return
-                      if (event.nativeEvent.isComposing || event.keyCode === 229) return
-                      if (event.shiftKey) return
-                      if (event.altKey || (event.ctrlKey && event.metaKey)) {
-                        event.preventDefault()
-                        return
-                      }
-                      event.preventDefault()
-                      if (event.repeat) return
-                      if (canConfirm && !reoptimizing) publish.confirm(editedText)
-                    },
-                  }),
-                  errorKey ? h('p', { className: 'vpo-publish-error', role: 'alert' }, t(errorKey)) : null,
-                  h('div', { className: 'vpo-publish-text-actions' },
-                    h('button', {
-                      type: 'button',
-                      className: 'vpo-publish-btn',
-                      disabled: !canReoptimizeDirect,
-                      onClick: runReoptimize,
-                    }, t(reoptimizing ? 'publishReoptimizing' : 'publishReoptimizeDirect')),
-                    h('button', {
-                      ref: sessionTriggerRef,
-                      type: 'button',
-                      className: 'vpo-session-chip',
-                      disabled: reoptimizing || state.sessionId === undefined,
-                      title: chipTitle,
-                      'aria-label': chipTitle,
-                      onClick: openSessionDialog,
-                    },
-                      h('span', {
-                        className: 'vpo-session-chip-dot' + (sessionProfile === undefined ? '' : ' is-configured'),
-                        'aria-hidden': 'true',
-                      }),
-                      t('publishSessionChip'),
-                    ),
-                  ),
-                  reoptimizing
-                    ? h('div', {
-                      className: 'vpo-publish-progress',
-                      role: 'progressbar',
-                      'aria-label': t('publishReoptimizing'),
-                    })
-                    : null,
-                  reoptNotice
-                    ? h('p', {
-                      className: reoptNotice.ok ? 'vpo-publish-success' : 'vpo-publish-error',
-                      role: reoptNotice.ok ? 'status' : 'alert',
-                    }, t(reoptNotice.key))
-                    : null,
-                )
-                : h(React.Fragment, null,
-                  h('div', {
-                    className: 'vpo-publish-progress',
-                    role: 'progressbar',
-                    'aria-label': t('publishWorkingTitle'),
-                  }),
-                ),
-            ),
-            h('div', { className: 'vpo-publish-actions' },
-              state.phase === 'ready'
-                ? h(React.Fragment, null,
-                  h('button', {
-                    type: 'button',
-                    className: 'vpo-publish-btn',
-                    onClick: () => publish.dismiss(editedText),
-                  }, t('publishLater')),
-                  h('button', {
-                    type: 'button',
-                    className: 'vpo-publish-btn vpo-publish-btn-primary',
-                    disabled: !canConfirm || reoptimizing,
-                    onClick: () => publish.confirm(editedText),
-                  }, t('publishConfirm')),
-                )
-                : h('button', {
-                  type: 'button',
-                  className: 'vpo-publish-btn',
-                  onClick: () => publish.dismiss(),
-                }, t('publishHide')),
-            ),
-          ),
-        ),
-        document.body,
       )
     }
 

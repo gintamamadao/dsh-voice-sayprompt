@@ -519,6 +519,49 @@ describe('createPublishBridge', () => {
     expect(result).toEqual({ ok: true, value: { text: '原文' } })
   })
 
+  it('strips completion metadata and exposes before text and repair counts to the panel', async () => {
+    const h = makeHarness('前缀：')
+    const pending = h.speech.transcribe({}, new AbortController().signal)
+    h.setResult({
+      ok: true,
+      value: {
+        text: '优化后的文本',
+        saypromptCompletion: { before: '优化前的文本', repaired: 2 },
+      },
+    })
+    const result = await pending
+    expect(result).toEqual({ ok: true, value: { text: '优化后的文本' } })
+    h.setDraft('前缀：优化后的文本')
+    h.scheduler.runAll()
+    expect(h.bridge.controller.getSnapshot()).toMatchObject({
+      phase: 'ready',
+      text: '前缀：优化后的文本',
+      beforeText: '前缀：优化前的文本',
+      repaired: 2,
+      fullDraft: true,
+    })
+  })
+
+  it('keeps a fidelity fallback missing count visible even when the text is unchanged', async () => {
+    const h = makeHarness('原文')
+    const result = await (async () => {
+      const pending = h.speech.transcribe({}, new AbortController().signal)
+      h.setResult({
+        ok: true,
+        value: { text: '原文', saypromptCompletion: { missing: 1 } },
+      })
+      const settled = await pending
+      h.scheduler.runAll()
+      return settled
+    })()
+    expect(result).toEqual({ ok: true, value: { text: '原文' } })
+    expect(h.bridge.controller.getSnapshot()).toMatchObject({
+      phase: 'ready',
+      text: '原文',
+      missing: 1,
+    })
+  })
+
   it('syncs the current session context before calling the official transcription', async () => {
     const order: string[] = []
     const h = makeHarness('优化后的文本', {

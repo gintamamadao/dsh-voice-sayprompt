@@ -199,6 +199,7 @@ test('local sample metadata is omitted by default and attached only when recordi
   const offProvider = off.registered.get(SELF)
   const offResult = await offProvider.transcribe({ audio: new Uint8Array([1]), language: 'zh' }, new AbortController().signal)
   assert.equal('saypromptSample' in offResult, false)
+  assert.deepEqual(offResult.saypromptCompletion, { before: RAW })
   await dispose(off)
 
   const on = makeWorld()

@@ -32,8 +32,12 @@
         globalPrompt: ''
         # Optional glossary: one "错词 => 正确写法" per line.
         glossary: ''
-        # Return the untranslated source if a number, URL, path or filename disappears.
+        # If a number, URL, email, path or filename disappears, ask the same
+        # model once to repair it; keep the source if it is still missing.
         fidelityCheck: true
+        # Remove obvious sentence-initial fillers locally before the model call.
+        # Does not call a model; off by default.
+        cleanFillers: false
         # Local-only sample recording: save raw transcript, optimized text, and
         # the actually sent message in this browser for later speech-habit
         # analysis. Off by default; never uploaded, export/clear in settings.

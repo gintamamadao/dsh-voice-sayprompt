@@ -13,75 +13,35 @@
  */
 
 import { SAMPLE_FIELD, readSamplePayload } from './samples.js'
+import { COMPLETION_FIELD, readCompletionPayload } from './completion.js'
+import { hasStructuredDraft, resolveStructuredSpan } from './draft-edit.js'
+import type { EditPlan } from './draft-edit.js'
+import type {
+  InputTokenSpanLike,
+  PublishController,
+  PublishError,
+  PublishPhase,
+  PublishState,
+  SessionInputLike,
+  SessionInputStateLike,
+  SpeechRemoteLike,
+  SpeechTranscribeResult,
+} from './publish-contract.js'
 import type { SampleFinalSource, SampleOptimization } from './samples.js'
 
-export type PublishPhase = 'idle' | 'transcribing' | 'ready'
-
-export type PublishError = 'no-session' | 'session-changed' | 'send-failed'
-
-export interface PublishState {
-  phase: PublishPhase
-  hidden: boolean
-  /** Text shown in the dialog: the complete draft when available, otherwise just the transcript. */
-  text?: string
-  /** True when `text` is the complete composer draft, so edits replace the whole draft. */
-  fullDraft?: boolean
-  sessionId?: string
-  error?: PublishError
-}
-
-export interface PublishController {
-  subscribe(listener: () => void): () => void
-  getSnapshot(): PublishState
-  /**
-   * Send the current composer draft through the official input facade.
-   * @param editedText - when supplied, replace the inserted transcript in the
-   * draft with this user-edited text before submitting; surrounding draft text
-   * is preserved.
-   */
-  confirm(editedText?: string): void
-  /**
-   * Hide the popup for this transcription; the draft and official toolbar remain.
-   * @param editedText - when supplied in the ready state, write this edit back
-   * to the composer draft (without submitting) before hiding. Surrounding draft
-   * text is preserved; blank text or an unchanged draft leaves it untouched.
-   */
-  dismiss(editedText?: string): void
-  /** Write edited dialog text back to the composer draft without submitting or hiding. */
-  syncDraft(editedText: string): void
-  /** Observe composer draft changes for this dialog's session. */
-  subscribeDraft(listener: (draft: string | undefined) => void): () => void
-}
-
-interface RemoteSuccess {
-  ok: true
-  value: { text?: unknown; [key: string]: unknown }
-}
-
-interface RemoteFailure {
-  ok: false
-  error?: unknown
-}
-
-export type SpeechTranscribeResult = RemoteSuccess | RemoteFailure
-
-export interface SpeechRemoteLike {
-  transcribe(request: unknown, signal: AbortSignal): Promise<SpeechTranscribeResult>
-}
-
-export interface SessionInputStateLike {
-  draft: string
-  subscribe?(listener: () => void): () => void
-}
-
-export interface SessionInputLike {
-  readonly state: {
-    getSnapshot(): SessionInputStateLike
-    subscribe?(listener: () => void): () => void
-  }
-  setDraft(text: string): void
-  submit(): void
-}
+export type {
+  InputOccurrenceLike,
+  InputTokenSpanLike,
+  PublishController,
+  PublishError,
+  PublishPhase,
+  PublishState,
+  SessionInputActionsLike,
+  SessionInputLike,
+  SessionInputStateLike,
+  SpeechRemoteLike,
+  SpeechTranscribeResult,
+} from './publish-contract.js'
 
 export interface SampleRecorder {
   record(input: {
@@ -118,9 +78,10 @@ export interface PublishBridge {
   dispose(): void
 }
 
-function withoutSampleField(result: SpeechTranscribeResult): SpeechTranscribeResult {
-  if (!result.ok || result.value === null || typeof result.value !== 'object' || !(SAMPLE_FIELD in result.value)) return result
-  const { [SAMPLE_FIELD]: _ignored, ...value } = result.value
+function withoutInternalFields(result: SpeechTranscribeResult): SpeechTranscribeResult {
+  if (!result.ok || result.value === null || typeof result.value !== 'object') return result
+  if (!(SAMPLE_FIELD in result.value) && !(COMPLETION_FIELD in result.value)) return result
+  const { [SAMPLE_FIELD]: _sample, [COMPLETION_FIELD]: _completion, ...value } = result.value
   return { ...result, value }
 }
 
@@ -140,6 +101,8 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
   let scheduled: unknown
   let hasScheduled = false
   let disposed = false
+  /** How the current ready panel may write back to the official draft. Reset on every new run. */
+  let editPlan: EditPlan = { mode: 'plain' }
   const messageWatchers = new Map<string, () => void>()
 
   const publish = (next: PublishState): void => {
@@ -157,14 +120,44 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
     cancelSchedule(handle)
   }
 
-  const readDraft = (sessionId: string | undefined): string | undefined => {
+  const readInput = (sessionId: string | undefined): SessionInputLike | undefined => {
     if (sessionId === undefined) return undefined
     try {
       const sessionScope = sessions.scope(sessionId)
       if (sessionScope === undefined) return undefined
-      return conversation.input.for(sessionScope).state.getSnapshot().draft
+      return conversation.input.for(sessionScope)
     } catch {
       return undefined
+    }
+  }
+
+  const readSnapshot = (sessionId: string | undefined): SessionInputStateLike | undefined => {
+    try {
+      return readInput(sessionId)?.state.getSnapshot()
+    } catch {
+      return undefined
+    }
+  }
+
+  const readDraft = (sessionId: string | undefined): string | undefined => readSnapshot(sessionId)?.draft
+
+  const captureDraft = (sessionId: string | undefined): {
+    snapshot?: SessionInputStateLike
+    insertion?: InputTokenSpanLike
+  } => {
+    const input = readInput(sessionId)
+    if (input === undefined) return {}
+    let snapshot: SessionInputStateLike | undefined
+    try { snapshot = input.state.getSnapshot() } catch { snapshot = undefined }
+    let insertion: InputTokenSpanLike | undefined
+    try {
+      if (typeof input.actions?.captureInsertion === 'function') insertion = input.actions.captureInsertion()
+    } catch {
+      insertion = undefined
+    }
+    return {
+      ...(snapshot === undefined ? {} : { snapshot }),
+      ...(insertion === undefined ? {} : { insertion }),
     }
   }
 
@@ -173,13 +166,7 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
     const current = currentSessionId()
     const sessionId = state.sessionId ?? current
     if (sessionId === undefined || current === undefined || current !== sessionId) return undefined
-    try {
-      const sessionScope = sessions.scope(sessionId)
-      if (sessionScope === undefined) return undefined
-      return conversation.input.for(sessionScope)
-    } catch {
-      return undefined
-    }
+    return readInput(sessionId)
   }
 
   const stopWatcher = (sessionId: string): void => {
@@ -209,12 +196,12 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
   const originalTranscribe = originalMethod.bind(speech)
 
   const wrappedTranscribe: SpeechRemoteLike['transcribe'] = async (request, signal) => {
-    if (disposed) return withoutSampleField(await originalTranscribe(request, signal))
+    if (disposed) return withoutInternalFields(await originalTranscribe(request, signal))
     const run = ++generation
     cancelScheduled()
     const passThrough = async (): Promise<SpeechTranscribeResult> => {
       if (run === generation && signal.aborted) publish({ phase: 'idle', hidden: false })
-      return withoutSampleField(await originalTranscribe(request, signal))
+      return withoutInternalFields(await originalTranscribe(request, signal))
     }
     if (signal.aborted) return passThrough()
     if (options.shouldTrack !== undefined) {
@@ -224,20 +211,22 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
       } catch {
         track = true
       }
-      if (disposed) return withoutSampleField(await originalTranscribe(request, signal))
-      if (run !== generation) return withoutSampleField(await originalTranscribe(request, signal))
+      if (disposed) return withoutInternalFields(await originalTranscribe(request, signal))
+      if (run !== generation) return withoutInternalFields(await originalTranscribe(request, signal))
       if (signal.aborted) return passThrough()
       if (!track) {
         publish({ phase: 'idle', hidden: false })
-        return withoutSampleField(await originalTranscribe(request, signal))
+        return withoutInternalFields(await originalTranscribe(request, signal))
       }
     }
     const sessionId = currentSessionId()
     if (options.beforeTranscribe !== undefined) {
       try { await options.beforeTranscribe(sessionId) } catch { /* session context is best-effort */ }
-      if (disposed || run !== generation) return withoutSampleField(await originalTranscribe(request, signal))
+      if (disposed || run !== generation) return withoutInternalFields(await originalTranscribe(request, signal))
       if (signal.aborted) return passThrough()
     }
+    const captured = captureDraft(sessionId)
+    editPlan = { mode: 'plain' }
     publish({ phase: 'transcribing', hidden: false, sessionId })
     try {
       const result = await originalTranscribe(request, signal)
@@ -272,24 +261,72 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
             scheduled = undefined
             if (run !== generation || disposed) return
             const readySessionId = sessionId ?? currentSessionId()
-            const draft = readDraft(readySessionId)
+            const after = readSnapshot(readySessionId)
+            const draft = after?.draft ?? readDraft(readySessionId)
             const sanitized = text.replace(/[\uE100-\uE11D\uFFFC]/gu, '')
-            const showsFullDraft = draft !== undefined
-              && (draft.includes(text) || (sanitized !== '' && draft.includes(sanitized)))
-            publish({
+            const insertedText = sanitized !== '' ? sanitized : text
+            const completion = readCompletionPayload(result.value?.[COMPLETION_FIELD])
+            const base: PublishState = {
               phase: 'ready',
               hidden: state.hidden,
-              text: showsFullDraft ? draft : text,
-              ...(showsFullDraft ? { fullDraft: true } : {}),
               sessionId: readySessionId,
-            })
+              ...(completion?.repaired === undefined ? {} : { repaired: completion.repaired }),
+              ...(completion?.missing === undefined ? {} : { missing: completion.missing }),
+            }
+            if (hasStructuredDraft(after)) {
+              const span = resolveStructuredSpan(captured.snapshot, captured.insertion, after, insertedText)
+              const editablePhase = after?.phase === undefined || after.phase === 'plain' || after.phase === 'claimed'
+              const actions = readInput(readySessionId)?.actions
+              if (span !== undefined && editablePhase && typeof actions?.insertText === 'function') {
+                editPlan = { mode: 'replace-span', span }
+                const before = completion?.before
+                publish({
+                  ...base,
+                  text: insertedText,
+                  fullDraft: false,
+                  structured: true,
+                  ...(before === undefined || before === insertedText ? {} : { beforeText: before }),
+                })
+              } else {
+                editPlan = { mode: 'read-only' }
+                publish({
+                  ...base,
+                  text: insertedText,
+                  fullDraft: false,
+                  structured: true,
+                  readOnly: true,
+                })
+              }
+            } else {
+              editPlan = { mode: 'plain' }
+              const showsFullDraft = draft !== undefined
+                && (draft.includes(text) || (sanitized !== '' && draft.includes(sanitized)))
+              const displayText = showsFullDraft ? draft : text
+              let beforeText: string | undefined
+              const before = completion?.before
+              if (before !== undefined && before !== displayText && before !== text) {
+                if (showsFullDraft && draft !== undefined) {
+                  const needle = draft.includes(text) ? text : sanitized
+                  const at = needle === '' ? -1 : draft.indexOf(needle)
+                  if (at >= 0) beforeText = draft.slice(0, at) + before + draft.slice(at + needle.length)
+                } else {
+                  beforeText = before
+                }
+              }
+              publish({
+                ...base,
+                text: displayText,
+                ...(showsFullDraft ? { fullDraft: true } : {}),
+                ...(beforeText === undefined ? {} : { beforeText }),
+              })
+            }
           }, 0)
           hasScheduled = true
         } else {
           publish({ phase: 'idle', hidden: false })
         }
       }
-      return withoutSampleField(result)
+      return withoutInternalFields(result)
     } catch (error) {
       if (run === generation && !disposed) publish({ phase: 'idle', hidden: false })
       throw error
@@ -302,6 +339,18 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
     writable: true,
     value: wrappedTranscribe,
   })
+
+  const applyStructuredEdit = (input: SessionInputLike, editedText: string): boolean => {
+    if (editPlan.mode !== 'replace-span') return false
+    if (editedText === state.text) return true
+    const actions = input.actions
+    if (typeof actions?.insertText !== 'function') return false
+    try {
+      return actions.insertText(editedText, editPlan.span)
+    } catch {
+      return false
+    }
+  }
 
   const controller: PublishController = {
     subscribe(listener: () => void): () => void {
@@ -338,21 +387,32 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
       try {
         const input = conversation.input.for(sessionScope)
         const draft = input.state.getSnapshot().draft
-        let nextDraft: string
-        if (state.fullDraft === true) {
-          // The dialog showed the complete draft (pre-existing text plus the
-          // voice transcript), so the edited text is the complete draft.
-          nextDraft = target
+        let nextDraft = draft
+        if (state.readOnly === true) {
+          // The official composer holds structured content and we cannot safely
+          // rewrite its transcript range. Submit the official draft unchanged.
+        } else if (editPlan.mode === 'replace-span') {
+          if (target !== state.text && !applyStructuredEdit(input, target)) {
+            publish({ ...state, error: 'draft-changed' })
+            return
+          }
+          nextDraft = readDraft(sessionId) ?? draft
         } else {
-          // Fallback when the draft could not be read or insertion already
-          // changed it: replace exactly the inserted transcript occurrence,
-          // or use the edited text as the whole draft when it is absent.
-          const at = draft.indexOf(state.text)
-          nextDraft = at >= 0
-            ? draft.slice(0, at) + target + draft.slice(at + state.text.length)
-            : target
+          if (state.fullDraft === true) {
+            // The dialog showed the complete draft (pre-existing text plus the
+            // voice transcript), so the edited text is the complete draft.
+            nextDraft = target
+          } else {
+            // Fallback when the draft could not be read or insertion already
+            // changed it: replace exactly the inserted transcript occurrence,
+            // or use the edited text as the whole draft when it is absent.
+            const at = draft.indexOf(state.text)
+            nextDraft = at >= 0
+              ? draft.slice(0, at) + target + draft.slice(at + state.text.length)
+              : target
+          }
+          if (nextDraft !== draft) input.setDraft(nextDraft)
         }
-        if (nextDraft !== draft) input.setDraft(nextDraft)
         input.submit()
         try {
           options.sampleRecorder?.markFinal(sessionId, nextDraft, 'panel')
@@ -377,20 +437,23 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
         const sessionId = state.sessionId ?? current
         if (sessionId !== undefined && current === sessionId) {
           try {
-            const sessionScope = sessions.scope(sessionId)
-            if (sessionScope !== undefined) {
-              const input = conversation.input.for(sessionScope)
+            const input = state.readOnly === true ? undefined : readInput(sessionId)
+            if (input !== undefined) {
               const draft = input.state.getSnapshot().draft
-              let nextDraft: string
-              if (state.fullDraft === true) {
-                nextDraft = editedText
+              if (editPlan.mode === 'replace-span') {
+                applyStructuredEdit(input, editedText)
               } else {
-                const at = draft.indexOf(state.text)
-                nextDraft = at >= 0
-                  ? draft.slice(0, at) + editedText + draft.slice(at + state.text.length)
-                  : editedText
+                let nextDraft: string
+                if (state.fullDraft === true) {
+                  nextDraft = editedText
+                } else {
+                  const at = draft.indexOf(state.text)
+                  nextDraft = at >= 0
+                    ? draft.slice(0, at) + editedText + draft.slice(at + state.text.length)
+                    : editedText
+                }
+                if (nextDraft !== draft) input.setDraft(nextDraft)
               }
-              if (nextDraft !== draft) input.setDraft(nextDraft)
             }
           } catch {
             // Keeping the edit is best-effort here; dismissing must still close the dialog.
@@ -401,6 +464,7 @@ export function createPublishBridge(options: PublishBridgeOptions): PublishBridg
     },
     syncDraft(editedText: string): void {
       if (state.phase !== 'ready' || typeof state.text !== 'string' || state.text === '') return
+      if (state.readOnly === true || editPlan.mode === 'replace-span') return
       const input = currentInput()
       if (input === undefined) return
       try {
