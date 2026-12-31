@@ -12,7 +12,6 @@ export type RoutesState = 'unknown' | 'ok' | 'unavailable'
 
 export interface RuntimeStatus {
   bridge: BridgeState
-  bridgeReason?: string
   bridgeSince: number
   routes: RoutesState
 }
@@ -31,12 +30,11 @@ function notify(): void {
   }
 }
 
-export function setBridgeState(state: BridgeState, reason?: string): void {
-  if (status.bridge === state && status.bridgeReason === reason) return
+export function setBridgeState(state: BridgeState): void {
+  if (status.bridge === state) return
   status = {
     ...status,
     bridge: state,
-    ...(reason === undefined ? { bridgeReason: undefined } : { bridgeReason: reason }),
     bridgeSince: Date.now(),
   }
   notify()

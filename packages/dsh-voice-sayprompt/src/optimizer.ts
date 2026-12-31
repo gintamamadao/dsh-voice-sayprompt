@@ -240,8 +240,7 @@ export async function optimizeTranscriptResult(
     sessionContext?.prompt ?? '',
   )
 
-  const runModel = async (userContent: string): Promise<{ text: string; ms: number }> => {
-    const startedAt = Date.now()
+  const runModel = async (userContent: string): Promise<string> => {
     const prepared = await ctx.llm.prepareCall(route, callSignal)
     const stream = prepared.stream({
       ...prepared.config,
@@ -250,10 +249,7 @@ export async function optimizeTranscriptResult(
       signal: callSignal,
     })
     const candidate = await collectModelText(stream)
-    return {
-      text: applyGlossary(cleanModelOutput(candidate), config.glossary),
-      ms: Math.max(0, Date.now() - startedAt),
-    }
+    return applyGlossary(cleanModelOutput(candidate), config.glossary)
   }
   const fallback = (code: OptimizeFailureCode, missing?: number): OptimizeResult => ({
     text: source,
@@ -266,7 +262,7 @@ export async function optimizeTranscriptResult(
   try {
     const initialStartedAt = Date.now()
     activeStage = { name: 'optimize', startedAt: initialStartedAt }
-    let candidate = (await runModel(buildUserContent(trimmed, sessionContext))).text
+    let candidate = await runModel(buildUserContent(trimmed, sessionContext))
     if (candidate === '') {
       finishStage('optimize', initialStartedAt, false, 'empty-output', `style=${config.style}, route=${routeLabel}, chars=${trimmed.length}->0`)
       activeStage = undefined
@@ -285,12 +281,12 @@ export async function optimizeTranscriptResult(
     if (initiallyMissing.length > 0) {
       const repairStartedAt = Date.now()
       activeStage = { name: 'fidelity-repair', startedAt: repairStartedAt }
-      candidate = (await runModel(buildRevisionContent(
+      candidate = await runModel(buildRevisionContent(
         source,
         candidate,
         buildFidelityRepairInstruction(initiallyMissing),
         sessionContext,
-      ))).text
+      ))
       if (candidate === '') {
         finishStage('fidelity-repair', repairStartedAt, false, 'empty-output', `missing=${initiallyMissing.length}, stillMissing=${initiallyMissing.length}`)
         activeStage = undefined
@@ -311,12 +307,12 @@ export async function optimizeTranscriptResult(
     if (candidate.length > maxChars) {
       const lengthStartedAt = Date.now()
       activeStage = { name: 'length-repair', startedAt: lengthStartedAt }
-      candidate = (await runModel(buildRevisionContent(
+      candidate = await runModel(buildRevisionContent(
         source,
         candidate,
         buildLengthRepairInstruction(maxChars),
         sessionContext,
-      ))).text
+      ))
       if (candidate === '') {
         finishStage('length-repair', lengthStartedAt, false, 'empty-output', `maxChars=${maxChars}`)
         activeStage = undefined

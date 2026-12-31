@@ -7,11 +7,7 @@
  * configuration values. Recording is opt-in through the `debugLog` setting.
  */
 
-import {
-  newTraceId,
-  readDebugPayload,
-  readDebugStage,
-} from './debug-trace.js'
+import { readDebugPayload, readDebugStage } from './debug-trace.js'
 import type { DebugPayload, DebugStage } from './debug-trace.js'
 import { MAX_DEBUG_LOG_STORAGE_CHARS } from './local-quotas.js'
 
@@ -114,18 +110,6 @@ export function recordDebugPayload(payload: DebugPayload, sessionId?: string): s
     ...(typeof sessionId === 'string' && sessionId !== '' ? { sessionId: sessionId.slice(0, 200) } : {}),
   })
   return save(records) ? clean.traceId : undefined
-}
-
-/** Store a client-observed failure that has no Host payload (for example an ASR error). */
-export function recordDebugFailure(stage: DebugStage, sessionId?: string): string | undefined {
-  const clean = readDebugStage(stage)
-  if (clean === undefined) return undefined
-  const payload: DebugPayload = {
-    traceId: newTraceId(),
-    at: new Date().toISOString(),
-    stages: [clean],
-  }
-  return recordDebugPayload(payload, sessionId)
 }
 
 /** Append a later pipeline stage (panel, confirm, dismiss, re-optimize) to one trace. */

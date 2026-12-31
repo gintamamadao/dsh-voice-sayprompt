@@ -161,20 +161,6 @@ export function compactSessionPromptProfiles(): boolean {
   }
 }
 
-export function clearSessionPromptProfile(sessionId: string): boolean {
-  const store = storage()
-  if (store === undefined) return false
-  const profiles = loadSessionPromptProfiles()
-  if (!(sessionId in profiles)) return true
-  delete profiles[sessionId]
-  try {
-    store.setItem(SESSION_PROMPTS_STORAGE_KEY, JSON.stringify(profiles))
-    return true
-  } catch {
-    return false
-  }
-}
-
 /** Remove every locally saved session profile (the Host's active slot is cleared on the next sync). */
 export function clearAllSessionPromptProfiles(): boolean {
   const store = storage()

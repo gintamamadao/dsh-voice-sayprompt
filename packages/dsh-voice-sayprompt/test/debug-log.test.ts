@@ -10,11 +10,10 @@ import {
   countDebugLog,
   exportDebugLog,
   loadDebugLog,
-  recordDebugFailure,
   recordDebugPayload,
   subscribeDebugLog,
 } from '../src/debug-log.js'
-import { readDebugPayload, readDebugStage } from '../src/debug-trace.js'
+import { newTraceId, readDebugPayload, readDebugStage } from '../src/debug-trace.js'
 import { MAX_DEBUG_LOG_STORAGE_CHARS } from '../src/local-quotas.js'
 import { normalizeLocalStorage } from '../src/local-normalize.js'
 
@@ -71,8 +70,12 @@ describe('local debug log', () => {
     unsubscribe()
   })
 
-  it('records a client-observed failure as its own trace', () => {
-    const traceId = recordDebugFailure({ name: 'transcribe', ok: false, code: 'transcribe-error' }, 'session-2')
+  it('records a client-observed failure payload as its own trace', () => {
+    const traceId = recordDebugPayload({
+      traceId: newTraceId(),
+      at: new Date().toISOString(),
+      stages: [{ name: 'transcribe', ok: false, code: 'transcribe-error' }],
+    }, 'session-2')
     expect(typeof traceId).toBe('string')
     expect(loadDebugLog()[0]).toMatchObject({
       sessionId: 'session-2',

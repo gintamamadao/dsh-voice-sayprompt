@@ -1817,7 +1817,7 @@ const h = React.createElement
             const speech = (get('remote:speech') ?? scope.remote?.speech) as SpeechRemoteLike | undefined
             const { sessions, conversation, slots } = scope
             if (!speech || typeof speech.transcribe !== 'function' || !sessions || !conversation || !slots) {
-              setBridgeState('unavailable', 'voice-input-services')
+              setBridgeState('unavailable')
               return
             }
             const currentSessionId = (): string | undefined => {
@@ -1917,7 +1917,7 @@ const h = React.createElement
                 beforeTranscribe,
               })
             } catch (error) {
-              setBridgeState('unavailable', 'bridge-init-failed')
+              setBridgeState('unavailable')
               console.warn('[voice-prompt-optimizer] publish bridge unavailable:', error)
               return
             }
@@ -1932,6 +1932,6 @@ const h = React.createElement
             }, VoicePublishDialog))
           })
         } else {
-          setBridgeState('unavailable', 'inject-unavailable')
+          setBridgeState('unavailable')
         }
     }

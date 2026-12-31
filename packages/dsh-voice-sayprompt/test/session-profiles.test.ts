@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 
 import {
   SESSION_PROMPTS_STORAGE_KEY,
-  clearSessionPromptProfile,
+  clearAllSessionPromptProfiles,
   getSessionPromptProfile,
   loadSessionPromptProfiles,
   profileContext,
@@ -46,9 +46,9 @@ describe('session prompt profiles', () => {
     expect(getSessionPromptProfile('s1')?.prompt).toBe('更新后的 s1 提示')
     expect(getSessionPromptProfile('s2')?.prompt).toBe('仅用于 s2 的提示')
 
-    expect(clearSessionPromptProfile('s1')).toBe(true)
+    expect(clearAllSessionPromptProfiles()).toBe(true)
     expect(getSessionPromptProfile('s1')).toBeUndefined()
-    expect(getSessionPromptProfile('s2')).toBeDefined()
+    expect(getSessionPromptProfile('s2')).toBeUndefined()
   })
 
   it('rejects invalid profiles and ignores malformed storage', () => {
